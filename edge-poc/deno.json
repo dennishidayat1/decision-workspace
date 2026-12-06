@@ -1,0 +1,8 @@
+{
+  "lint": { "rules": { "exclude": ["no-import-prefix"] } },
+  "tasks": {
+    "test": "deno test supabase/functions/marketplace-http/",
+    "check": "deno check supabase/functions/marketplace-http/index.ts",
+    "serve": "deno run --allow-env=MARKETPLACE_EDGE_API_KEY --allow-net supabase/functions/marketplace-http/index.ts"
+  }
+}

@@ -1,0 +1,5 @@
+project_id = "decision-workspace-marketplace-poc"
+
+[functions.marketplace-http]
+# Keep gateway JWT verification in addition to the function's API key.
+verify_jwt = true
