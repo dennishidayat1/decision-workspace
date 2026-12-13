@@ -1,5 +1,6 @@
 {
   "framework": "angular",
+  "buildCommand": "npm run build -- --configuration production,supabase-production",
   "outputDirectory": "dist/decision-workspace-web/browser",
   "headers": [
     {
