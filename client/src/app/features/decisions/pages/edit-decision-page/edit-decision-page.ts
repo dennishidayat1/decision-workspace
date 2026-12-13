@@ -103,6 +103,10 @@ export class EditDecisionPage {
     this.loadDecision();
   }
 
+  protected retryLoad(): void {
+    if (!this.isLoading()) this.loadDecision();
+  }
+
   private loadDecision(): void {
     this.loadError.set(null);
 

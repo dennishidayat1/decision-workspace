@@ -5,6 +5,7 @@ import { SwUpdate } from '@angular/service-worker';
 import { IonApp, IonButton, IonRouterOutlet } from '@ionic/angular';
 import { fromEvent, merge, timer } from 'rxjs';
 import { keepIosInputVisible } from './layout/keep-ios-input-visible';
+import { WorkspaceConnection } from './core/workspace-connection';
 
 @Component({
   imports: [IonApp, IonButton, IonRouterOutlet],
@@ -20,6 +21,7 @@ export class App {
   protected readonly online = signal(this.browser.navigator.onLine);
   protected readonly versionReady = signal(false);
   protected readonly reloadRequired = signal(false);
+  protected readonly workspace = inject(WorkspaceConnection);
 
   constructor() {
     inject(DestroyRef).onDestroy(keepIosInputVisible(this.browser));
@@ -55,6 +57,7 @@ export class App {
   }
 
   protected reload(): void {
+    if (!this.online() || this.workspace.pendingWrites() > 0) return;
     this.browser.location.reload();
   }
 }

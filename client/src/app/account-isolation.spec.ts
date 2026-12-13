@@ -6,7 +6,9 @@ import { NavController } from '@ionic/angular';
 import { appConfig } from './app.config';
 import { AuthService } from './core/auth/auth.service';
 import { DecisionState } from './features/decisions/state/decision-state';
+import { DecisionApi } from './features/decisions/services/decision-api';
 import { DecisionWorkspaceResponse } from './features/decisions/models/decision-workspace-response';
+import { WorkspaceConnection } from './core/workspace-connection';
 
 describe('Account isolation bootstrap integration', () => {
   let identity: BehaviorSubject<string | null>;
@@ -68,18 +70,41 @@ describe('Account isolation bootstrap integration', () => {
     expect(state.decision()?.id).toBe('decision');
   });
 
-  it.each(['success', 'error'])('rejects an old %s across A to B to A transitions', outcome => {
+  it('cancels the old workspace request across A to B to A transitions', () => {
     state.ensureDecisionLoaded('decision');
     const old = http.expectOne(req => req.url.endsWith('/workspace'));
     identity.next('user-b');
     identity.next('user-a');
     state.ensureDecisionLoaded('decision');
     const current = http.expectOne(req => req.url.endsWith('/workspace'));
-    if (outcome === 'success') old.flush(workspace);
-    else old.flush({}, { status: 403, statusText: 'Forbidden' });
+    expect(old.cancelled).toBe(true);
     expect(state.decision()).toBeNull();
     expect(state.loadStatus()).toBe('loading');
     current.flush(workspace);
     expect(state.loadStatus()).toBe('loaded');
+  });
+
+  it('discards the retained route before loading decisions for the incoming account', async () => {
+    identity.next('user-b');
+    expect(navigateRoot).toHaveBeenCalledWith('/auth', { animated: false, skipLocationChange: true });
+    await Promise.resolve();
+    expect(navigateRoot).toHaveBeenLastCalledWith('/decisions', { animated: false });
+  });
+
+  it('cancels pending writes and clears feedback on logout', () => {
+    const connection = TestBed.inject(WorkspaceConnection);
+    const api = TestBed.inject(DecisionApi);
+    const result = vi.fn();
+    api.deleteDecision('decision').subscribe(result);
+    const request = http.expectOne(req => req.method === 'DELETE');
+    connection.writeNotice.set('Old account notice');
+    connection.readUnavailable.set(true);
+    expect(connection.pendingWrites()).toBe(1);
+    identity.next(null);
+    expect(request.cancelled).toBe(true);
+    expect(result).not.toHaveBeenCalled();
+    expect(connection.pendingWrites()).toBe(0);
+    expect(connection.writeNotice()).toBeNull();
+    expect(connection.readUnavailable()).toBe(false);
   });
 });

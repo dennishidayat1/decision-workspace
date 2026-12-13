@@ -1,20 +1,31 @@
 <ion-app>
   <div class="app-shell">
     <ion-router-outlet />
-    @if (!online() || versionReady() || reloadRequired()) {
+    @if (!online() || workspace.readUnavailable() || workspace.writeNotice() || versionReady() || reloadRequired()) {
       <div class="app-notice">
         <div role="status">
           @if (!online()) {
             <div>You’re offline. Reconnect to access your workspace or save changes.</div>
+          } @else if (workspace.readUnavailable()) {
+            <div>The workspace service is unavailable. Try loading again.</div>
+          }
+          @if (workspace.writeNotice(); as notice) {
+            <div>{{ notice }}</div>
           }
           @if (reloadRequired()) {
             <div>This version can’t continue. Reload when you’re online.</div>
           } @else if (versionReady()) {
             <div>An update is ready. Finish any unsaved edits before reloading.</div>
           }
+          @if ((versionReady() || reloadRequired()) && workspace.pendingWrites() > 0) {
+            <div>Wait for the current operation to finish before reloading.</div>
+          }
         </div>
         @if (versionReady() || reloadRequired()) {
-          <ion-button size="small" [disabled]="!online()" (click)="reload()">Reload</ion-button>
+          <ion-button size="small" [disabled]="!online() || workspace.pendingWrites() > 0" (click)="reload()">Reload</ion-button>
+        }
+        @if (workspace.writeNotice()) {
+          <ion-button size="small" fill="clear" (click)="workspace.writeNotice.set(null)">Dismiss</ion-button>
         }
       </div>
     }

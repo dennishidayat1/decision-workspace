@@ -3,6 +3,7 @@ import { App } from './app';
 import { provideRouter } from '@angular/router';
 import { SwUpdate, VersionEvent, UnrecoverableStateEvent } from '@angular/service-worker';
 import { Subject } from 'rxjs';
+import { WorkspaceConnection } from './core/workspace-connection';
 
 describe('App', () => {
   beforeEach(async () => {
@@ -62,5 +63,39 @@ describe('App', () => {
     unrecoverable.next({ type: 'UNRECOVERABLE_STATE', reason: 'Missing bundle' });
     await fixture.whenStable();
     expect(fixture.nativeElement.querySelector('[role="status"]').textContent).toContain('can’t continue');
+  });
+
+  it('checks for updates on reconnect and keeps reload disabled while a write is pending', async () => {
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    const visible = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    const versionUpdates = new Subject<VersionEvent>();
+    const checkForUpdate = vi.fn().mockResolvedValue(false);
+    TestBed.overrideProvider(SwUpdate, {
+      useValue: { isEnabled: true, versionUpdates, unrecoverable: new Subject(), checkForUpdate },
+    });
+    try {
+      const fixture = TestBed.createComponent(App);
+      const workspace = TestBed.inject(WorkspaceConnection);
+      versionUpdates.next({
+        type: 'VERSION_READY', currentVersion: { hash: 'previous' }, latestVersion: { hash: 'latest' },
+      });
+      fixture.detectChanges();
+      const reload = fixture.nativeElement.querySelector('.app-notice ion-button');
+      expect(reload.disabled).toBe(true);
+
+      workspace.pendingWrites.set(1);
+      online.mockReturnValue(true);
+      window.dispatchEvent(new Event('online'));
+      fixture.detectChanges();
+      expect(checkForUpdate).toHaveBeenCalledTimes(1);
+      expect(reload.disabled).toBe(true);
+
+      workspace.pendingWrites.set(0);
+      fixture.detectChanges();
+      expect(reload.disabled).toBe(false);
+    } finally {
+      online.mockRestore();
+      visible.mockRestore();
+    }
   });
 });

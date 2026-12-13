@@ -21,7 +21,10 @@ import { MarketplaceLinkPreviewResponse } from '../models/marketplace-link-previ
 export class DecisionApi {
   private readonly http = inject(HttpClient);
 
-  private readonly apiUrl = `${environment.apiUrl}`;
+  private get apiUrl(): string {
+    if (!environment.apiUrl) throw new Error('The ASP.NET workspace API is unavailable in this profile.');
+    return environment.apiUrl;
+  }
   private readonly failedImages = signal<ReadonlySet<string>>(new Set());
 
   // The editable thumbnail takes precedence; ImageUrl is the import fallback.
@@ -33,7 +36,7 @@ export class DecisionApi {
   clearImageFailures(...imageUrls: (string | null | undefined)[]): void {
     const cleared = new Set(imageUrls.filter((url): url is string => !!url));
     for (const url of [...cleared]) {
-      cleared.add(`${this.apiUrl}/marketplace/image?url=${encodeURIComponent(url)}`);
+      cleared.add(this.resolveMarketplaceImageUrl(url));
     }
     this.failedImages.update(urls => new Set([...urls].filter(url => !cleared.has(url))));
   }
@@ -44,6 +47,16 @@ export class DecisionApi {
       return url.protocol === 'https:' && !url.username && !url.password &&
         ['tokopedia.com', 'shopee.co.id', 'shp.ee'].some(domain =>
           url.hostname === domain || url.hostname.endsWith(`.${domain}`));
+    } catch { return false; }
+  }
+
+  get marketplaceLinkPrompt(): string { return 'Paste a Shopee or Tokopedia product link.'; }
+
+  isRecoverableMarketplaceImage(value: string): boolean {
+    try {
+      const url = new URL(value);
+      return url.protocol === 'https:' && !url.username && !url.password &&
+        (url.hostname === 'tokopedia-static.net' || url.hostname.endsWith('.tokopedia-static.net'));
     } catch { return false; }
   }
 
@@ -229,24 +242,18 @@ export class DecisionApi {
   }
 
   getMarketplaceImageUrl(imageUrl: string | null | undefined): string | null {
-    if (!imageUrl) {
-      return null;
-    }
+    if (!imageUrl) return null;
+    const resolvedUrl = this.resolveMarketplaceImageUrl(imageUrl);
+    return this.failedImages().has(resolvedUrl) ? null : resolvedUrl;
+  }
 
+  private resolveMarketplaceImageUrl(imageUrl: string): string {
     try {
       const url = new URL(imageUrl);
-
-      const isTokopediaImage =
-        url.hostname === 'tokopedia-static.net' ||
-        url.hostname.endsWith('.tokopedia-static.net');
-
-      const resolvedUrl = isTokopediaImage ? (
-        `${this.apiUrl}/marketplace/image` +
-        `?url=${encodeURIComponent(imageUrl)}`
-      ) : imageUrl;
-      return this.failedImages().has(resolvedUrl) ? null : resolvedUrl;
-    } catch {
-      return this.failedImages().has(imageUrl) ? null : imageUrl;
-    }
+      if (url.hostname !== 'tokopedia-static.net' && !url.hostname.endsWith('.tokopedia-static.net')) return imageUrl;
+    } catch { return imageUrl; }
+    return `${this.marketplaceImageProxy}?url=${encodeURIComponent(imageUrl)}`;
   }
+
+  protected get marketplaceImageProxy(): string { return `${this.apiUrl}/marketplace/image`; }
 }

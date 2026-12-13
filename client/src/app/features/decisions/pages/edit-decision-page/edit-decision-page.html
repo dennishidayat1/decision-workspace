@@ -40,9 +40,16 @@
           <ion-spinner />
         </ion-col>
       </ion-row>
-    }
-
-    @if (!isLoading() && !loadError()) {
+    } @else if (loadError(); as message) {
+      <ion-row>
+        <ion-col role="alert">
+          <p>{{ message }}</p>
+          @if (decisionId) {
+            <ion-button (click)="retryLoad()">Try again</ion-button>
+          }
+        </ion-col>
+      </ion-row>
+    } @else {
 
       <form
         [formGroup]="decisionForm"

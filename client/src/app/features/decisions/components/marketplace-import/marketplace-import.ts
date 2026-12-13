@@ -30,6 +30,7 @@ import { addIcons } from 'ionicons';
 
 import { DecisionApi } from '../../services/decision-api';
 import { MarketplaceLinkPreviewResponse } from '../../models/marketplace-link-preview-response';
+import { finalize } from 'rxjs';
 
 addIcons({
   closeOutline,
@@ -90,9 +91,7 @@ export class MarketplaceImportForm {
     const url = this.urlControl.value.trim();
 
     if (!url) {
-      this.error.set(
-        'Paste a Shopee or Tokopedia product link.',
-      );
+      this.error.set(this.decisionApi.marketplaceLinkPrompt);
       return;
     }
 
@@ -102,22 +101,22 @@ export class MarketplaceImportForm {
 
     this.decisionApi
       .previewMarketplaceLink({ url })
+      .pipe(finalize(() => this.isLoading.set(false)))
       .subscribe({
         next: (preview) => {
           this.preview.set(preview);
-          this.isLoading.set(false);
         },
         error: (error) => {
+          if (error.error?.code === 'manual_entry_required') {
+            this.error.set('Enter this Shopee product manually.');
+            return;
+          }
           console.error(
             'Failed to preview marketplace link:',
             error,
           );
 
-          this.error.set(
-            'We couldn’t import this product. Check the link and try again.',
-          );
-
-          this.isLoading.set(false);
+          this.error.set('We couldn’t import this product. Check the link and try again.');
         },
       });
   }

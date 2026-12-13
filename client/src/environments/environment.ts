@@ -1,6 +1,8 @@
-export const environment = {
+import { EnvironmentConfig } from './environment-config';
+import { hostedSupabase } from './hosted-supabase';
+
+export const environment: EnvironmentConfig = {
   production: true,
   apiUrl: 'https://decision-workspace-api.onrender.com/api',
-  supabaseUrl: 'https://odxyokdewpjptmdtzahu.supabase.co',
-  supabaseKey: 'sb_publishable_0CHW55EWFyz0QfLXNjz52g_giNbKVJF'
+  ...hostedSupabase,
 };

@@ -54,3 +54,27 @@ For Android emulator live reload at `http://10.0.2.2:4200`, the development buil
 ## Release status
 
 Generated icons/splash screens are development placeholders. Release signing, final branding, privacy disclosures, account/data deletion, real-device validation, and store submission remain separate milestones. Keep keystores, provisioning profiles, and credentials out of Git.
+## Local Supabase workspace adapter
+
+The default Angular development command still uses the ASP.NET Core workspace API at `http://localhost:5207/api`. The `supabase-local` configuration opts into Supabase workspace reads and writes and uses local Supabase Auth. Production builds continue to use the existing ASP.NET Core workspace API.
+
+Use a dedicated local Supabase CLI project with the API on `55421`, PostgreSQL on `55422`, the Data API enabled locally, and email confirmation disabled for disposable test users. Initialize the database with the existing ASP.NET Core EF migrations. Apply the workspace SQL files as the local table owner in the following order.
+
+1. `database/p0/migrations/001_workspace_rls.sql`
+2. `database/p1/migrations/001_workspace_contracts.sql`
+3. `database/p1/migrations/002_workspace_rpcs.sql`
+
+Run these commands from `client/`.
+
+```powershell
+npm.cmd start -- --configuration supabase-local
+npm.cmd test -- --configuration supabase-local --watch=false --include=src/app/features/decisions/services/supabase-decision-api.local.spec.ts
+```
+
+The local configuration uses the standard Supabase CLI public development anon key. A local stack with a different public key can pass `--define "DW_LOCAL_SUPABASE_ANON_KEY='your-local-public-key'"` to the dev server. Use disposable local accounts for manual testing. The integration test creates its own two isolated local users and removes its decisions.
+
+In Supabase mode, marketplace previews and image recovery call the authenticated `workspace-marketplace` Edge Function. Imports use public Storage URLs and older Tokopedia CDN URLs use the restricted `marketplace-image` Edge Function. The default ASP.NET mode retains its original marketplace endpoints. See the [Edge Function configuration and production checklist](../edge-poc/README.md#production-cutover-checklist).
+
+Supabase workspace lists, child collections, and comparison data are paged through PostgREST. Bulk saves use the existing transactional RPCs and read the complete saved collection afterward.
+
+The future hosted Supabase build uses the explicit `production,supabase-production` configuration. This keeps production optimization, hashing, and the service worker. An ordinary production build still selects ASP.NET Core. The regular `npm.cmd start` portfolio workflow still targets the local ASP.NET Core API.

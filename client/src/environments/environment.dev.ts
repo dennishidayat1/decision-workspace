@@ -1,8 +1,9 @@
 import { developmentApiUrl } from './development-api-url';
+import { EnvironmentConfig } from './environment-config';
+import { hostedSupabase } from './hosted-supabase';
 
-export const environment = {
+export const environment: EnvironmentConfig = {
   production: false,
   apiUrl: developmentApiUrl(globalThis.location?.hostname),
-  supabaseUrl: 'https://odxyokdewpjptmdtzahu.supabase.co',
-  supabaseKey: 'sb_publishable_0CHW55EWFyz0QfLXNjz52g_giNbKVJF'
+  ...hostedSupabase,
 };

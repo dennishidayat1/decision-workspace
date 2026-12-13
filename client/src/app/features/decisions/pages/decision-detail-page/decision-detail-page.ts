@@ -390,7 +390,7 @@ export class DecisionDetailPage {
     return bestId;
   });
 
-  private loadDecisionOptions(): void {
+  protected loadDecisionOptions(): void {
     if (!this.decisionId) {
       console.error('Decision ID is not available in the route parameters.');
       this.loadError.set('Decision ID is missing.');

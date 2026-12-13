@@ -13,7 +13,7 @@ describe('API bearer scope', () => {
     ] });
     const client = TestBed.inject(HttpClient);
     const http = TestBed.inject(HttpTestingController);
-    const api = new URL(environment.apiUrl);
+    const api = new URL(environment.apiUrl!);
     for (const url of [environment.apiUrl + '/decisions', api.origin + '/outside',
       'https://external.example/api/decisions', api.origin + api.pathname + '-other']) {
       client.get(url).subscribe();

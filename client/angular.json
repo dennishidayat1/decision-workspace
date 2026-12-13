@@ -50,6 +50,25 @@
               "outputHashing": "all",
               "serviceWorker": "ngsw-config.json"
             },
+            "supabase-production": {
+              "fileReplacements": [
+                {
+                  "replace": "src/environments/environment.ts",
+                  "with": "src/environments/environment.supabase-production.ts"
+                }
+              ]
+            },
+            "supabase-local": {
+              "optimization": false,
+              "extractLicenses": false,
+              "sourceMap": true,
+              "fileReplacements": [
+                {
+                  "replace": "src/environments/environment.ts",
+                  "with": "src/environments/environment.supabase-local.ts"
+                }
+              ]
+            },
             "development": {
               "optimization": false,
               "extractLicenses": false,
@@ -70,6 +89,9 @@
             "production": {
               "buildTarget": "decision-workspace-web:build:production"
             },
+            "supabase-local": {
+              "buildTarget": "decision-workspace-web:build:supabase-local"
+            },
             "development": {
               "buildTarget": "decision-workspace-web:build:development"
             }
@@ -80,6 +102,11 @@
           "builder": "@angular/build:unit-test",
           "options": {
             "isolate": true
+          },
+          "configurations": {
+            "supabase-local": {
+              "buildTarget": "decision-workspace-web:build:supabase-local"
+            }
           }
         }
       }

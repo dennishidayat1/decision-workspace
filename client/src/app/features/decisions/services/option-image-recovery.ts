@@ -36,15 +36,6 @@ export class OptionImageRecovery {
     return this.customized(option) || (this.accountEpoch === this.state.accountVersion() && this.statuses().get(this.key(option))?.code === 'thumbnail_confirmation_required');
   }
 
-  private isMarketplaceImage(value: string): boolean {
-    try {
-      const url = new URL(value);
-      // Match the existing marketplace proxy/import allowlist, never a storage URL.
-      return url.protocol === 'https:' && !url.username && !url.password &&
-        (url.hostname === 'tokopedia-static.net' || url.hostname.endsWith('.tokopedia-static.net'));
-    } catch { return false; }
-  }
-
   private syncLifecycle(): void {
     this.syncAccount();
     const epoch = this.lifecycle();
@@ -69,7 +60,7 @@ export class OptionImageRecovery {
     const candidates = [option.thumbnailUrl?.trim(), option.imageUrl?.trim()].filter((url): url is string => !!url);
     if (this.attempted.has(key) || this.inFlight.has(key) || this.customized(option) ||
         !this.api.supportsMarketplaceSource(option.sourceUrl) || candidates.length === 0 ||
-        !candidates.every(url => this.isMarketplaceImage(url)) || this.api.getOptionImageUrl(option) !== null) return;
+        !candidates.every(url => this.api.isRecoverableMarketplaceImage(url)) || this.api.getOptionImageUrl(option) !== null) return;
     // A null selection with nonempty valid candidates means image errors were recorded.
     this.refresh(option).subscribe({ error: () => { /* Retry is explicit after this attempt. */ } });
   }

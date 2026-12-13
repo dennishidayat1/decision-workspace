@@ -9,6 +9,10 @@ import { routes } from './app.routes';
 import { provideHttpClient, withInterceptors } from '@angular/common/http';
 import { AlertController, NavController, provideIonicAngular } from '@ionic/angular';
 import { authInterceptor } from './core/auth/auth.interceptor';
+import { WorkspaceConnection, workspaceConnectionInterceptor } from './core/workspace-connection';
+import { environment } from '../environments/environment';
+import { DecisionApi } from './features/decisions/services/decision-api';
+import { SupabaseDecisionApi } from './features/decisions/services/supabase-decision-api';
 
 export const appConfig: ApplicationConfig = {
   providers: [
@@ -22,21 +26,34 @@ export const appConfig: ApplicationConfig = {
       const auth = inject(AuthService);
       const state = inject(DecisionState);
       const nav = inject(NavController);
+      const connection = inject(WorkspaceConnection);
       let previousUserId: string | null = null;
       auth.identityChanges.pipe(takeUntilDestroyed()).subscribe(userId => {
+        const departingAccount = previousUserId !== null;
+        previousUserId = userId;
         state.resetWorkspace();
+        connection.resetAccount();
         // Preserve initial deep links; discard retained pages of a departing user.
-        if (previousUserId !== null && !auth.isRecoverySession() && !auth.isCleaningUpRecovery()) {
-          void nav.navigateRoot(userId ? '/decisions' : '/auth', { animated: false })
+        if (departingAccount && !auth.isRecoverySession() && !auth.isCleaningUpRecovery()) {
+          const accountVersion = state.accountVersion();
+          // Navigating directly to /decisions can reuse the old Ionic page on an account switch.
+          const navigation = userId === null ? { animated: false } : { animated: false, skipLocationChange: true };
+          void nav.navigateRoot('/auth', navigation)
+            .then(() => {
+              if (userId !== null && accountVersion === state.accountVersion()) {
+                return nav.navigateRoot('/decisions', { animated: false });
+              }
+              return false;
+            })
             .catch(() => console.error('Unable to navigate after account change.'));
         }
-        previousUserId = userId;
       });
       return auth.recoveryCallbackReady;
     }),
     provideRouter(routes),
+    ...(environment.workspaceBackend === 'supabase' ? [{ provide: DecisionApi, useClass: SupabaseDecisionApi }] : []),
     provideHttpClient(
-      withInterceptors([authInterceptor])
+      withInterceptors([authInterceptor, workspaceConnectionInterceptor])
     ),
     provideIonicAngular(),
     AlertController,
