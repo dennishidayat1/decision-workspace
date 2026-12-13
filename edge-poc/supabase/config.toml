@@ -3,3 +3,10 @@ project_id = "decision-workspace-marketplace-poc"
 [functions.marketplace-http]
 # Keep gateway JWT verification in addition to the function's API key.
 verify_jwt = true
+
+[functions.workspace-marketplace]
+verify_jwt = true
+
+[functions.marketplace-image]
+# The browser loads public CDN images through an img element.
+verify_jwt = false

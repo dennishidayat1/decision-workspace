@@ -1,6 +1,10 @@
 # P1 workspace database contracts
 
-P1 builds on the deployed P0 RLS and grants. Reads continue to use owner-scoped RLS. Workspace mutations use PostgreSQL functions, and the ASP.NET Core API continues to use the existing tables and EF migrations. The SQL files are separate from EF migration history.
+P0 and P1 production rollout is complete. The ASP.NET validation release is `cfdc8c5` and the P1 SQL is recorded in `0ff6cc5`. Authenticated ASP.NET smoke tests passed after both migrations, and the production Data API remains disabled.
+
+Reads use owner-scoped RLS. Workspace mutations use PostgreSQL functions, and the ASP.NET Core API continues to use the existing tables and EF migrations. The SQL files are separate from EF migration history.
+
+The Angular Supabase adapter and final local cutover validation are complete. The existing Angular production backend remains ASP.NET Core pending approval of the [production cutover checklist](../../edge-poc/README.md#production-cutover-checklist).
 
 ## Migrations
 
@@ -37,6 +41,6 @@ From the repository root, with Docker running, .NET 10 and the matching `dotnet-
 
 The runner creates and removes a loopback-only PostgreSQL 17 container. It sets up the existing EF schema and applies P0 as the fixture baseline. It checks that P1 preserves a populated fixture, tests RPCs under two subjects and the trusted role, and exercises the existing ASP.NET controllers with locally signed test JWTs. The HTTP fixture includes a concurrent ASP.NET and RPC edit using the same option version.
 
-## Production preflight
+## Production rollout
 
-Before production approval, check the current data against the P1 constraints. In particular, the deployed ASP.NET API could have created new legacy criterion timestamps between the completed remediation and P1. If any incompatible rows exist, review them separately. These files perform no backfill and the contracts migration aborts when existing rows violate its checks. Confirm the migration runs as the workspace table owner and schedule the DDL for a suitable lock window. Release the ASP.NET bulk-criteria validation before or alongside P1 so invalid bulk requests receive HTTP 400 when the database starts enforcing the bound. Data API activation and application cutover require separate approval.
+The P1 preflight found zero constraint violations, and both reviewed migrations committed. The post-deployment checks verified the constraints, triggers, defaults, RPC grants and authenticated ASP.NET compatibility. Temporary smoke-test decisions were deleted. Data API activation and application cutover require separate approval.
