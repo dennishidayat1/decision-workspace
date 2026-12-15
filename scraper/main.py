@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 from secrets import compare_digest
+from time import monotonic
 from typing import Annotated, Literal
 
 from curl_cffi.requests.exceptions import Timeout as CurlTimeout
@@ -13,7 +14,7 @@ from patchright.async_api import TimeoutError as BrowserTimeout
 from pydantic import BaseModel, Field
 
 from outbound import UnsafeDestination, product_url
-from products import Product, UpstreamError, scrape
+from products import MarketplaceDnsTimeout, Product, UpstreamError, scrape
 
 
 app = FastAPI(title="Decision Workspace Marketplace Scraper")
@@ -92,13 +93,24 @@ async def scrape_product(request: ScrapeRequest, response: Response) -> ScrapeRe
         return failure("busy", "A scrape is already running. Try again shortly.", marketplace)
 
     async with scrape_slot:
+        started = monotonic()
         try:
             resolved_url, product = await scrape(url, marketplace)
             return ScrapeResponse(marketplace=marketplace, url=resolved_url, product=product)
-        except (TimeoutError, CurlTimeout, BrowserTimeout):
+        except (TimeoutError, CurlTimeout, BrowserTimeout) as error:
+            reason = "dns_timeout" if isinstance(error, MarketplaceDnsTimeout) else "upstream_timeout"
+            logger.warning(
+                "%s scrape timed out reason=%s elapsed_ms=%d",
+                marketplace, reason, (monotonic() - started) * 1000,
+            )
             response.status_code = 504
             return failure("upstream_timeout", "The marketplace took too long to respond.", marketplace)
         except (UnsafeDestination, UpstreamError) as error:
+            reason = error.reason if isinstance(error, UpstreamError) else "rejected_destination"
+            logger.info(
+                "%s upstream rejected reason=%s elapsed_ms=%d",
+                marketplace, reason, (monotonic() - started) * 1000,
+            )
             response.status_code = 502
             return failure("upstream_error", str(error), marketplace)
         except Exception as error:

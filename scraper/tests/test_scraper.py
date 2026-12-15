@@ -11,7 +11,15 @@ from scrapling import Selector
 
 from main import ScrapeRequest, scrape_product
 from outbound import UnsafeDestination, browser_proxy, product_url, public_addresses
-from products import Product, http_product_page, shopee_product, tiktok_product, tokopedia_product
+from products import (
+    MarketplaceDnsTimeout,
+    Product,
+    UpstreamError,
+    http_product_page,
+    shopee_product,
+    tiktok_product,
+    tokopedia_product,
+)
 
 
 class ProductTests(unittest.TestCase):
@@ -44,6 +52,22 @@ class ProductTests(unittest.TestCase):
             name="Jeans", image="https://down-id.img.susercontent.com/file/abc", description="Denim",
         ))
 
+    def test_tiktok_security_check_is_not_a_product(self):
+        page = Selector("<title>Security Check</title><h1>Verify</h1>")
+        with self.assertRaises(UpstreamError) as failure:
+            tiktok_product(page)
+        self.assertEqual(failure.exception.reason, "security_check")
+
+    def test_shopee_distinguishes_missing_state_from_invalid_state(self):
+        pages = (
+            ("<h1>Sign in</h1>", "missing_product_state"),
+            ('<script data-module="cGNtYWxsLXByb2R1Y3RkZXRhaWxzcGFnZQ==">{</script>', "invalid_product_state"),
+        )
+        for html, reason in pages:
+            with self.subTest(reason=reason), self.assertRaises(UpstreamError) as failure:
+                shopee_product(Selector(html))
+            self.assertEqual(failure.exception.reason, reason)
+
     def test_tokopedia_product(self):
         page = Selector(
             '<meta property="og:image" content="https://cdn.example/image.jpg"><h1>Jeans</h1>'
@@ -55,6 +79,17 @@ class ProductTests(unittest.TestCase):
             name="Jeans", price="Rp100.000", original_price="Rp120.000",
             image="https://cdn.example/image.jpg", description="Denim\nBlue",
         ))
+
+    def test_tokopedia_requires_listing_details_beyond_generic_header(self):
+        page = Selector('<title>Tokopedia</title><h1>Sign in</h1>')
+        with self.assertRaises(UpstreamError):
+            tokopedia_product(page)
+
+    def test_tokopedia_accepts_description_without_price(self):
+        page = Selector(
+            '<h1>Jeans</h1><div data-testid="lblPDPDescriptionProduk"><p>Denim</p></div>'
+        )
+        self.assertEqual(tokopedia_product(page), Product(name="Jeans", description="Denim"))
 
     def test_short_link_detection(self):
         for url, expected in (
@@ -79,6 +114,12 @@ class ProductTests(unittest.TestCase):
 
 
 class OutboundTests(unittest.IsolatedAsyncioTestCase):
+    async def test_http_dns_timeout_does_not_start_transport(self):
+        with patch("products.public_addresses", side_effect=TimeoutError), patch("products.AsyncSession") as session:
+            with self.assertRaises(MarketplaceDnsTimeout):
+                await http_product_page("https://shopee.co.id/example", "shopee")
+        session.assert_not_called()
+
     async def test_mixed_dns_answer_is_rejected(self):
         records = [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (ip, 443))
                    for ip in ("8.8.8.8", "169.254.169.254")]
