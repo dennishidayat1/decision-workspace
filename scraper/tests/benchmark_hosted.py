@@ -17,8 +17,17 @@ FIELDS = ("name", "price", "original_price", "image", "description")
 TEST_HOST = re.compile(r"decision-workspace-scraper-lab(?:-[a-z0-9]{4,12})?\.onrender\.com")
 LISTINGS = {
     **LOCAL_LISTINGS,
+    "erigo": (
+        "https://www.tokopedia.com/erigo/"
+        "erigo-chino-pants-paul-light-grey-celana-panjang-chino-unisex-1732039544892262181"
+    ),
+    "3second": (
+        "https://www.tokopedia.com/3second/"
+        "3second-kaos-pria-lengan-pendek-katun-regular-fit-ol-c360723-1729665384942439018"
+    ),
     "jenang": "https://vt.tokopedia.com/t/ZS9yaCPyc2xUW-PdcOY/",
     "halvora": "https://s.shopee.co.id/9pflv9y7V9",
+    "pouch": "https://s.shopee.co.id/AAFUvtqyAH",
     "hana": (
         "https://shopee.co.id/Hana-Fashion-Megan-Top-Basic-Top-Fitted-Wanita-Atasan-V-neck-"
         "Lengan-3-4-Korean-Top-TS802-i.171615412.45259751985"

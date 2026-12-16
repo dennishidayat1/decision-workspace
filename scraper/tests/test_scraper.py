@@ -241,6 +241,47 @@ class OutboundTests(unittest.IsolatedAsyncioTestCase):
         '<div data-testid="lblPDPDetailProductPrice"><span>Rp100.000</span></div></div>'
     )
 
+    async def test_shopee_share_landing_uses_only_the_validated_numeric_path(self):
+        landing = "https://shopee.co.id/opaanlp/123/42?redirect=https://127.0.0.1/"
+        prompt = b"<noscript>Please enable JavaScript on your browser.</noscript>"
+        direct = "https://shopee.co.id/product/123/42"
+        payload = {"initialState": {"DOMAIN_CONTEXT": {"data": {"itemId": 42}},
+                                    "item": {"items": {"42": {"name": "Jeans", "shop_id": 123}}}}}
+        html = f'<script data-module="cGNtYWxsLXByb2R1Y3RkZXRhaWxzcGFnZQ==">{json.dumps(payload)}</script>'
+        get = AsyncMock(side_effect=[
+            SimpleNamespace(status_code=301, headers={"location": landing}),
+            SimpleNamespace(status_code=200, content=prompt, encoding="utf-8"),
+            SimpleNamespace(status_code=200, content=html.encode(), encoding="utf-8"),
+        ])
+        with patch("products.public_addresses", return_value=["8.8.8.8"]) as dns, \
+                patch("products.AsyncSession") as session:
+            session.return_value.__aenter__.return_value.get = get
+            result = await scrape("https://s.shopee.co.id/test", "shopee")
+        self.assertEqual(result, (direct, Product(name="Jeans")))
+        self.assertEqual(get.await_args.args[0], direct)
+        self.assertEqual(dns.await_count, 3)
+
+    async def test_shopee_landing_stops_at_denial_or_different_listing(self):
+        landing = "https://shopee.co.id/opaanlp/123/42"
+        prompt = b"<noscript>Please enable JavaScript on your browser.</noscript>"
+        for url, body, count in [
+            (landing, b"<title>Security Check</title>" + prompt, 1),
+            (landing, b'<input type="password">' + prompt, 1),
+            (landing + "/extra", prompt, 1),
+            (landing, b"<h1>Unknown page</h1>", 1),
+            (landing, prompt, 2),
+        ]:
+            get = AsyncMock(side_effect=[
+                SimpleNamespace(status_code=200, content=body, encoding="utf-8"),
+                SimpleNamespace(status_code=302, headers={"location": "/product/999/42"}),
+            ])
+            with patch("products.public_addresses", return_value=["8.8.8.8"]), \
+                    patch("products.AsyncSession") as session:
+                session.return_value.__aenter__.return_value.get = get
+                with self.assertRaises(UpstreamError):
+                    await scrape(url, "shopee")
+                self.assertEqual(get.await_count, count)
+
     async def test_shopee_diagnostics_exclude_urls_and_page_content(self):
         response = SimpleNamespace(status_code=200, encoding="utf-8", content=b"<script>privateBody</script>")
         with patch("products.public_addresses", return_value=["8.8.8.8"]), \

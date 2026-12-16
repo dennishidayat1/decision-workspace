@@ -239,8 +239,11 @@ def check_access(page: Selector, url: str) -> None:
 
 
 async def http_product_page(url: str, marketplace: str, *, final_attempt: bool = False) -> tuple[str, Selector | None]:
+    landing_ids = None
     for hop in range(6):
         url, _, host = product_url(url, marketplace)
+        if landing_ids and shopee_ids(url) != landing_ids:
+            raise UpstreamError("The Shopee listing changed during navigation.", "listing_mismatch")
         tokopedia_listing = (marketplace == "tokopedia" and host != "tk.tokopedia.com"
                               and not urlsplit(url).path.startswith("/t/"))
         try:
@@ -296,12 +299,27 @@ async def http_product_page(url: str, marketplace: str, *, final_attempt: bool =
         if marketplace in {"tokopedia", "shopee"}:
             check_access(page, url)
         if marketplace == "shopee":
+            path = urlsplit(url).path
+            landing = re.fullmatch(r"/opaanlp/([1-9][0-9]{0,19})/([1-9][0-9]{0,19})/?", path)
+            requires_js = bool(page.xpath(
+                '//noscript[normalize-space(.)="Please enable JavaScript on your browser."]'
+            ))
+            ids = shopee_ids(url)
             logger.info(
-                "shopee listing status=%d redirects=%d bytes=%d ids=%d scripts=%d state=%d og=%d jsonld=%d",
-                response.status_code, hop, len(response.content), bool(shopee_ids(url)), len(page.css("script")),
+                "shopee listing status=%d hop=%d bytes=%d ids=%d scripts=%d state=%d og=%d jsonld=%d "
+                "js_prompt=%d item_marker=%d",
+                response.status_code, hop, len(response.content), bool(ids), len(page.css("script")),
                 bool(page.css(SHOPEE_STATE)), bool(page.css('meta[property="og:url"]')),
-                bool(page.css('script[type="application/ld+json"]')),
+                bool(page.css('script[type="application/ld+json"]')), requires_js,
+                bool(ids and ids[1].encode("ascii") in response.content),
             )
+            # Some share links lead to a JavaScript landing page. Only use the
+            # numeric seller/item pair, never a destination in the query string.
+            if (landing and host == "shopee.co.id" and requires_js and not page.css(SHOPEE_STATE)
+                    and not page.css('meta[property="og:url"], script[type="application/ld+json"]')):
+                landing_ids = landing.groups()
+                url = f"https://shopee.co.id/product/{landing_ids[0]}/{landing_ids[1]}"
+                continue
         elif marketplace == "tokopedia":
             logger.info("tokopedia listing status=%d redirects=%d bytes=%d shell=%d",
                         response.status_code, hop, len(response.content), needs_rendering(page))
