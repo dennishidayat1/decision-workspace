@@ -3,7 +3,9 @@
 import asyncio
 import json
 import logging
+import os
 import re
+from pathlib import Path
 from time import monotonic
 from urllib.parse import urljoin, urlsplit
 
@@ -215,7 +217,7 @@ def check_access(page: Selector, url: str) -> None:
         raise UpstreamError("The marketplace requires sign-in.", "login_required")
 
 
-async def http_product_page(url: str, marketplace: str) -> tuple[str, Selector | None]:
+async def http_product_page(url: str, marketplace: str, *, final_attempt: bool = False) -> tuple[str, Selector | None]:
     for _ in range(6):
         url, _, host = product_url(url, marketplace)
         tokopedia_listing = (marketplace == "tokopedia" and host != "tk.tokopedia.com"
@@ -245,6 +247,10 @@ async def http_product_page(url: str, marketplace: str) -> tuple[str, Selector |
                 if status >= 300:
                     raise UpstreamError(f"The marketplace returned HTTP {status}.", f"http_{status}") from error
                 if tokopedia_listing and error.code in (CurlECode.HTTP2_STREAM, CurlECode.OPERATION_TIMEDOUT):
+                    if final_attempt:
+                        if error.code == CurlECode.OPERATION_TIMEDOUT:
+                            raise TimeoutError from error
+                        raise UpstreamError("Tokopedia closed the connection.", "stream_reset") from error
                     return url, None
                 raise
         if response.status_code in {301, 302, 303, 307, 308}:
@@ -304,15 +310,56 @@ def tokopedia_outage(page: Selector) -> bool:
     return any(text.strip() == TOKOPEDIA_OUTAGE for text in page.css("#zeus-root ::text").getall())
 
 
+def browser_fits() -> bool:
+    """Leave Chromium out of small cgroups even when the host has abundant RAM."""
+    if os.getenv("TOKOPEDIA_HTTP_ONLY") == "1":
+        return False
+    for directory, limit_file, current_file in (
+        ("/sys/fs/cgroup", "memory.max", "memory.current"),
+        ("/sys/fs/cgroup/memory", "memory.limit_in_bytes", "memory.usage_in_bytes"),
+    ):
+        try:
+            limit = int((Path(directory) / limit_file).read_text())
+        except (OSError, ValueError):
+            continue  # Non-Linux, missing controller, or an unlimited cgroup.
+        try:
+            used = int((Path(directory) / current_file).read_text())
+        except (OSError, ValueError):
+            return False
+        # The browser alone can consume the remaining space in a 512 MiB worker.
+        return limit - used > 512 * 1024 * 1024
+    # Render may hide the enclosing host's quota from the container.
+    return os.getenv("RENDER") != "true"
+
+
+def needs_rendering(page: Selector | None) -> bool:
+    if page is None or tokopedia_outage(page):
+        return True
+    if not page.css("#zeus-root"):
+        return False
+    if not page.css("h1"):
+        return True
+    if page.css(f"{TOKOPEDIA_PRICE}, {TOKOPEDIA_DESCRIPTION}"):
+        return False
+    return not (page.css('meta[property="og:type"][content="product"]') and public_idr_price(page, "price"))
+
+
 async def tokopedia_listing(url: str, page: Selector | None) -> tuple[str, Product]:
+    if not needs_rendering(page):
+        return url, tokopedia_product(page)
+    if not browser_fits():
+        # A transient shell can be followed by fully rendered HTML. Reload only
+        # the validated final URL, with one total deadline across all attempts.
+        for attempt, delay in enumerate((3, 12), start=1):
+            await asyncio.sleep(delay)
+            url, page = await http_product_page(url, "tokopedia", final_attempt=attempt == 2)
+            if not needs_rendering(page):
+                return url, tokopedia_product(page)
+        reason = "marketplace_outage" if tokopedia_outage(page) else "unrendered_listing"
+        raise UpstreamError("Tokopedia is temporarily unavailable.", reason)
+
     reason = "marketplace_outage"
     if page is None or not tokopedia_outage(page):
-        if page is not None:
-            # Server-rendered listings already contain the same product DOM as Chromium.
-            if not page.css("#zeus-root") or (
-                page.css("h1") and page.css(f"{TOKOPEDIA_PRICE}, {TOKOPEDIA_DESCRIPTION}")
-            ):
-                return url, tokopedia_product(page)
         try:
             async with browser_proxy() as proxy:
                 page = await browser_product_page(url, proxy)

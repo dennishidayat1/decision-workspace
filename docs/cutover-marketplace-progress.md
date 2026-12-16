@@ -109,3 +109,48 @@ The local Deno workspace handler used the real TikTok HTTP handler, a loopback D
 The final scraper Docker image built. All 28 Python tests, 18 Deno tests and 13 focused Angular tests passed. Deno format and lint checks passed. The Angular Supabase production build passed with a 469-byte initial bundle budget warning. The three saved HTML fixtures produced 5/5 fields for TikTok and Tokopedia and 3/5 for Shopee. The live benchmark can be repeated using the [scraper instructions](../scraper/README.md#live-local-benchmarks).
 
 The working local paths improve availability without establishing hosted reliability. Keep the release separate. After approval, validate the candidate with authenticated requests from an isolated hosted environment, including direct and short links, cold and warm runs and a second independent Shopee listing with a visible public price. Capture status, stage, request duration, CPU, peak memory and OOM events without logging credentials or page bodies. Verify real Storage writes and guarded recovery with disposable fixtures, manual fallback after an unavailable listing, and unchanged TikTok behavior before any production cutover.
+
+## Tokopedia memory investigation from f3ede3c (2026-12-16)
+
+Local Docker Desktop, 0.1 CPU, 512 MiB RAM, no additional swap. Requests used authenticated loopback HTTP in one worker. The benchmark samples cgroup v2 memory every 100 ms and at stage transitions. Peaks include the server, test harness, subprocesses and charged file cache. The kernel peak is cumulative across requests. Settled values and process lists are taken two seconds after each response.
+
+### Where the baseline reached the limit
+
+| Listing | HTTP MiB | Startup | New page | Navigation | Render | Shutdown | Settled | Wall s | CPU s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cartiera direct | 52.9 | 263.8 | 276.1 | 505.3 | 512 | 408.9 | 61.2 | 62.80 | 5.374 |
+| Trondheim short | 63.0 | 282.0 | 284.3 | 496.3 | 512 | 410.5 | 64.2 | 64.10 | 5.260 |
+
+Both returned 504. Neither recorded an OOM kill in this run. Earlier testing at 0.15 CPU recorded a kill. The main increase occurred during navigation and rendering, so faster startup alone cannot keep peak usage below 400 MiB. The earlier headless-shell and V8 experiments already failed to meet the extraction requirement.
+
+### HTTP alternatives
+
+- With an 18-second transport window, the two listings initially returned generic shells after 9.93 and 8.46 seconds. Later HTTP requests returned all five fields in 5.92 and 1.01 seconds. Retrying a transient shell can work without JavaScript.
+- At the original eight-second timeout with 3 and 6 second delays, 4/6 requests succeeded. Trondheim returned 504, 200, 504 in 34.19, 23.96 and 32.82 seconds. Cartiera returned 200 in 18.75, 5.60 and 25.39 seconds. Peak was 60.8 MiB for Tokopedia. Expanding the per-attempt window to 14 seconds delivered only 1/4 successes. The three failures took 42.88 to 49.03 seconds. Discarded the longer timeout.
+- The public mobile Cartiera URL redirected with 301 to the desktop listing. The observed HTML was again a 22,650-byte shell. The request ended with 502 in 37.62 seconds at 52.2 MiB. The saved product page also advertises the desktop host for both canonical and alternate links.
+- The candidate checks for a heading plus explicit product price metadata before rendering. On workers with at most 512 MiB remaining it skips Chromium and allows two fresh DNS-pinned listing requests after 3 and 12 seconds within the existing deadline. Known access restrictions stop processing. An optional `TOKOPEDIA_HTTP_ONLY=1` forces this behavior when the host hides the quota.
+
+| Label in execution order | HTTP | Fields | Attempts | Wall s | CPU s | Kernel peak MiB | Settled MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Trondheim short | 200 | 5 | 2 | 16.52 | 0.100 | 52.8 | 52.5 |
+| Cartiera | 200 | 5 | 1 | 1.42 | 0.038 | 55.0 | 54.2 |
+| Trondheim short | 502 | 0 | 3 | 35.36 | 0.137 | 55.3 | 54.5 |
+| Cartiera | 200 | 5 | 1 | 5.28 | 0.046 | 56.3 | 55.7 |
+| Trondheim short | 200 | 5 | 1 | 1.10 | 0.037 | 57.0 | 56.2 |
+| Cartiera | 502 | 0 | 3 | 32.74 | 0.125 | 57.7 | 56.9 |
+| TikTok Hamata short | 200 | 5 | 1 | 1.44 | 0.038 | 58.9 | 57.8 |
+| Shopee Elaris | 200 | 3 | 1 | 1.58 | 0.044 | 61.9 | 61.8 |
+
+Both failures ended on an unrendered shell. Shopee still lacked public prices. Each request left zero helper processes and recorded zero OOM kills. No browser launched at 512 MiB. The live results establish memory headroom while extraction remains intermittent.
+
+A second worker compared the same Trondheim path without tracking parameters and through its short link. The direct URL succeeded in 6.77 seconds (0.055 CPU seconds, 52.6 MiB peak). The short link then returned 502 in 36.91 seconds (0.144 CPU seconds, 54.5 MiB) and the direct URL returned 502 in 38.44 seconds (0.149 CPU seconds, 55.1 MiB). Both failures ended on shells. The short redirect adds only UTM tracking parameters. Removing them would not reliably restore a product. Across these two candidate sequences 5/9 Tokopedia requests delivered all five fields. This small variable sample does not establish an optimal retry delay.
+
+### Cleanup and sustained load
+
+Without a container init process two sequential synthetic browser requests left four then eight Chrome or crashpad helpers. The image now uses Tini as a subreaper. In an offline 768 MiB container at 0.1 CPU, two successful synthetic requests peaked at 305.3 and 308.4 MiB and left no helpers. The [reproducible cleanup check](../scraper/README.md#live-local-benchmarks) then forced a timeout followed by a successful fetch. It returned 504 then 200, peaked at 304.2 then 309.5 MiB, settled at 55.4 then 57.0 MiB and left zero helpers after each. This larger container tests lifecycle only.
+
+Offline at 512 MiB and 0.1 CPU, 200 parses of the saved Tokopedia HTML peaked at 51.70 MiB. A second replay used a loopback HTTP fixture with real curl sessions and direct FastAPI handler calls. All 300 extractions returned five fields. Memory moved from 51.41 to 51.65 MiB with a 52.11 MiB peak and eight file descriptors at each sample. These replays exclude public DNS and TLS.
+
+### Resume here
+
+The Docker build and 32 Python tests passed. No production deployment or cutover changes. After separate approval, run this image on an isolated Render Free service with HTTP-only mode explicitly enabled. Compare repeated authenticated direct and short inputs across cold and warm workers, including independent products. Record field counts, timings, memory and OOM events alongside safe reason codes. Verify unavailable listings still allow manual entry. Do not treat the memory fix as evidence of dependable upstream availability. No product fields can be extracted from the observed generic shell alone.

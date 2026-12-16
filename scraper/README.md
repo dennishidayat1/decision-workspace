@@ -1,6 +1,10 @@
 # Decision Workspace marketplace scraper
 
-This standalone FastAPI service extracts public product details from TikTok Shop, Tokopedia, and Shopee Indonesia. It uses the POC's Scrapling selectors and JSON paths. All three marketplaces start with bounded, DNS-pinned HTTP. Tokopedia uses Chromium for a script-only shell or a listing transport timeout or stream reset. A recognized temporary outage or unexpected browser closure allows one HTTP reload within the same request deadline.
+This standalone FastAPI service extracts public product details from TikTok Shop, Tokopedia, and Shopee Indonesia. It uses the POC's Scrapling selectors and JSON paths. All three marketplaces start with bounded, DNS-pinned HTTP.
+
+Tokopedia accepts server-rendered listings, including a heading with explicit product price metadata. On small workers a script-only shell, recognized outage, listing timeout or stream reset allows up to two more HTTP attempts after 3 and 12 seconds. Each attempt validates the resolved URL and DNS again. The total deadline remains 60 seconds. Login pages, security checks, HTTP 403 and 429 stop extraction. Persistent shells return HTTP 502 and a final timeout returns 504.
+
+Chromium fallback requires more than 512 MiB of free space under a detected cgroup v1 or v2 memory limit. With no visible limit the browser remains available locally and is disabled when `RENDER=true`. Set `TOKOPEDIA_HTTP_ONLY=1` to disable it explicitly, recommended on Render Free. Larger workers can render a shell or recover from a listing transport failure with Chromium. A recognized outage or unexpected browser closure then allows one HTTP reload.
 
 ## Run locally
 
@@ -20,20 +24,22 @@ From the repository root, set `SCRAPER_API_KEY` in your shell and run the Docker
 
 ```sh
 docker build -t decision-workspace-scraper scraper
-docker run --rm --init --memory 512m --memory-swap 512m --cpus 0.15 -e SCRAPER_API_KEY -p 127.0.0.1:8000:8000 decision-workspace-scraper
+docker run --rm --memory 512m --memory-swap 512m --cpus 0.1 -e SCRAPER_API_KEY -p 127.0.0.1:8000:8000 decision-workspace-scraper
 ```
 
-The image honors `PORT` and runs a single worker as a non-root user. Only one scrape runs at a time. Chromium closes after each Tokopedia request, and images, fonts, media and stylesheets are skipped during rendering. The service never downloads product images for storage. Constrained Docker timings and memory are useful local estimates. Host egress, throttling and cold starts can differ on Render.
+The image honors `PORT` and runs a single worker as a non-root user. Only one scrape runs at a time. Chromium closes after each browser request and Tini reaps orphaned helpers. Images, fonts, media and stylesheets are skipped during rendering. The service never downloads product images for storage. Host egress, throttling and cold starts can differ on Render.
 
 ### Live local benchmarks
 
-Build the image above, then use PowerShell from the repository root. Each case runs a fresh local container with a generated, disposable API key. It makes live marketplace requests. The report includes HTTP status, available fields, wall time, request CPU seconds, cgroup v2 peak memory and OOM kills. The two Elaris URLs identify one listing, as do the two Hamata URLs.
+Build the image above, then use PowerShell from the repository root. The first command makes live marketplace requests in order in one worker with a generated disposable API key. The report includes status, fields, wall time, CPU seconds, stage memory sampled every 100 ms and at transitions, cumulative cgroup v2 peak, OOM kills and residual processes after two seconds. Use one label per container for independent kernel peaks. Additional labels include `trondheim-direct`, `elaris-id` and `hamata-direct`.
 
 ```powershell
-$benchmark = (Resolve-Path 'scraper/tests/benchmark_live.py').Path
-foreach ($listing in 'trondheim','cartiera','elaris','elaris-id','hamata','hamata-direct') {
-    docker run --rm --init --memory 512m --memory-swap 512m --cpus 0.15 --mount "type=bind,src=$benchmark,dst=/app/benchmark_live.py,readonly" decision-workspace-scraper python benchmark_live.py $listing
-}
+$tests = (Resolve-Path 'scraper/tests').Path
+docker run --rm --memory 512m --memory-swap 512m --cpus 0.1 --mount "type=bind,src=$tests,dst=/app/tests,readonly" -e PYTHONPATH=/app decision-workspace-scraper python tests/benchmark_live.py trondheim cartiera trondheim cartiera trondheim cartiera hamata elaris
+
+# Offline browser cleanup check with enough memory to allow Chromium.
+# The synthetic first request intentionally times out. The second must succeed.
+docker run --rm --network none --memory 768m --memory-swap 768m --cpus 0.1 --mount "type=bind,src=$tests,dst=/app/tests,readonly" -e PYTHONPATH=/app decision-workspace-scraper python tests/benchmark_cleanup.py
 ```
 
 ## Deploy to Render Free

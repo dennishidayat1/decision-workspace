@@ -12,7 +12,12 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --create-home scraper
 
+# Reap Chromium's orphaned helpers when the host runs the image without --init.
+RUN apt-get update && apt-get install -y --no-install-recommends tini \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY main.py products.py outbound.py ./
 USER scraper
 EXPOSE 8000
+ENTRYPOINT ["/usr/bin/tini", "-s", "--"]
 CMD ["sh", "-c", "exec uvicorn main:app --host 0.0.0.0 --port \"$PORT\""]

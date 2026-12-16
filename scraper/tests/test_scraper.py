@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import socket
 import unittest
 from types import SimpleNamespace
@@ -18,7 +19,9 @@ from products import (
     MarketplaceDnsTimeout,
     Product,
     UpstreamError,
+    browser_fits,
     http_product_page,
+    needs_rendering,
     scrape,
     shopee_product,
     tiktok_product,
@@ -158,11 +161,12 @@ class ProductTests(unittest.TestCase):
 
     def test_tokopedia_product_metadata_and_nested_heading(self):
         page = Selector(
-            '<h1>Jeans <span>Blue</span></h1><meta property="og:type" content="product">'
+            '<div id="zeus-root"><h1>Jeans <span>Blue</span></h1></div><meta property="og:type" content="product">'
             '<meta property="product:price:currency" content="Rp">'
             '<meta property="product:price:amount" content="189900">'
         )
         self.assertEqual(tokopedia_product(page), Product(name="Jeans Blue", price="Rp189900"))
+        self.assertFalse(needs_rendering(page))
 
     def test_short_link_detection(self):
         for url, expected in (
@@ -186,6 +190,25 @@ class ProductTests(unittest.TestCase):
                 product_url(url)
 
 
+class MemoryTests(unittest.TestCase):
+    @patch.dict(os.environ, {"TOKOPEDIA_HTTP_ONLY": "0", "RENDER": ""})
+    def test_cgroup_headroom(self):
+        for limit, used, allowed in [(512, 0, False), (768, 260, False), (768, 52, True)]:
+            values = [str(limit * 2**20), str(used * 2**20)]
+            for prefix in ([], [FileNotFoundError]):
+                with patch("products.Path.read_text", side_effect=prefix + values):
+                    self.assertEqual(browser_fits(), allowed)
+
+    def test_hidden_limit_and_explicit_http_only(self):
+        with patch("products.Path.read_text", side_effect=FileNotFoundError):
+            with patch.dict(os.environ, {"TOKOPEDIA_HTTP_ONLY": "0", "RENDER": "true"}):
+                self.assertFalse(browser_fits())
+            with patch.dict(os.environ, {"TOKOPEDIA_HTTP_ONLY": "1", "RENDER": ""}):
+                self.assertFalse(browser_fits())
+            with patch.dict(os.environ, {"TOKOPEDIA_HTTP_ONLY": "0", "RENDER": ""}):
+                self.assertTrue(browser_fits())
+
+
 class OutboundTests(unittest.IsolatedAsyncioTestCase):
     listing = "https://www.tokopedia.com/shop/product"
     product_html = (
@@ -206,7 +229,46 @@ class OutboundTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(get.await_count, 2)
         browser.assert_not_called()
 
-    async def test_tokopedia_renders_shell_and_retries_explicit_outage_only_once(self):
+    async def test_small_worker_reloads_resolved_listing_with_fresh_dns(self):
+        get = AsyncMock(side_effect=[
+            SimpleNamespace(status_code=302, headers={"location": self.listing}),
+            SimpleNamespace(status_code=200, content=b'<div id="zeus-root"></div>', encoding="utf-8"),
+            SimpleNamespace(status_code=200, content=self.product_html.encode(), encoding="utf-8"),
+        ])
+        with patch("products.Path.read_text", side_effect=[str(512 * 2**20), "0"]), \
+                patch("products.public_addresses", return_value=["8.8.8.8"]) as dns, \
+                patch("products.AsyncSession") as session, patch("products.browser_proxy") as proxy, \
+                patch("products.asyncio.sleep", new_callable=AsyncMock):
+            session.return_value.__aenter__.return_value.get = get
+            url, product = await scrape("https://tk.tokopedia.com/example", "tokopedia")
+            self.assertEqual((url, product.name), (self.listing, "Jeans"))
+            self.assertEqual(dns.await_count, 3)
+            self.assertEqual(get.await_args.args[0], self.listing)
+            proxy.assert_not_called()
+
+    @patch.dict(os.environ, {"TOKOPEDIA_HTTP_ONLY": "1"})
+    async def test_constrained_retries_stop_at_denial_or_budget(self):
+        shell = SimpleNamespace(status_code=200, content=b'<div id="zeus-root"></div>', encoding="utf-8")
+        for last, reason, attempts in [
+            (SimpleNamespace(status_code=429), "http_429", 2),
+            (shell, "unrendered_listing", 3),
+            (RequestException("reset", code=CurlECode.HTTP2_STREAM), "stream_reset", 3),
+            (RequestException("timeout", code=CurlECode.OPERATION_TIMEDOUT), None, 3),
+        ]:
+            get = AsyncMock(side_effect=[shell, last, last])
+            with patch("products.public_addresses", return_value=["8.8.8.8"]), \
+                    patch("products.AsyncSession") as session, patch("products.browser_proxy") as proxy, \
+                    patch("products.asyncio.sleep", new_callable=AsyncMock):
+                session.return_value.__aenter__.return_value.get = get
+                with self.assertRaises(UpstreamError if reason else TimeoutError) as error:
+                    await scrape(self.listing, "tokopedia")
+                if reason:
+                    self.assertEqual(error.exception.reason, reason)
+                self.assertEqual(get.await_count, attempts)
+                proxy.assert_not_called()
+
+    @patch("products.browser_fits", return_value=True)
+    async def test_tokopedia_renders_shell_and_retries_explicit_outage_only_once(self, _fits):
         shell = Selector('<div id="zeus-root"></div>')
         outage = Selector('<div id="zeus-root"><h2>Ada gangguan di rumah Toped</h2></div>', url=self.listing)
         for retry in (outage, Selector(self.product_html)):
@@ -236,7 +298,8 @@ class OutboundTests(unittest.IsolatedAsyncioTestCase):
                 get.assert_awaited_once()
                 browser.assert_not_called()
 
-    async def test_closed_browser_can_recover_once_with_http(self):
+    @patch("products.browser_fits", return_value=True)
+    async def test_closed_browser_can_recover_once_with_http(self, _fits):
         responses = [(self.listing, None), (self.listing, Selector(self.product_html))]
         with patch("products.http_product_page", side_effect=responses) as get, \
                 patch("products.browser_product_page", side_effect=TargetClosedError()) as browser, \
