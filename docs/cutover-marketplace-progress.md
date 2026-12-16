@@ -154,3 +154,46 @@ Offline at 512 MiB and 0.1 CPU, 200 parses of the saved Tokopedia HTML peaked at
 ### Resume here
 
 The Docker build and 32 Python tests passed. No production deployment or cutover changes. After separate approval, run this image on an isolated Render Free service with HTTP-only mode explicitly enabled. Compare repeated authenticated direct and short inputs across cold and warm workers, including independent products. Record field counts, timings, memory and OOM events alongside safe reason codes. Verify unavailable listings still allow manual entry. Do not treat the memory fix as evidence of dependable upstream availability. No product fields can be extracted from the observed generic shell alone.
+
+## Isolated Render validation preparation (2026-12-16)
+
+The user approved pushing the reliability branch and testing a separate Render Free service only if there are no additional charges. Pushed and verified `origin/work/marketplace-reliability` at `2d61dca1a25db4d45a42d72ca5b34a38033b995e`. Keep the remote there until the baseline has been measured. No changes to main, the existing service or the cutover.
+
+Render CLI 2.44.0 was downloaded from the official GitHub release and its SHA-256 matched the published asset digest. The saved workspace and refresh token were empty. The CLI returned `failed to create client: run render login to authenticate`. Requested a local CLI login. No hosted service has been created or tested. No Render charges have been authorized. [Free service rules](https://render.com/docs/free) include shared workspace quotas, with potential overages for [outbound bandwidth](https://render.com/docs/outbound-bandwidth) and [build minutes](https://render.com/docs/build-pipeline). Verify remaining free hours, included Starter build minutes, bandwidth and overage exposure before creation. Avoid depleting shared allowances for production.
+
+### Local comparison baseline only
+
+Used the previously built `2d61dca` Docker image with 512 MiB, no extra swap, 0.1 CPU and explicit HTTP-only mode. A fresh container took 9.80 seconds from Docker invocation to healthy. The new external benchmark exercised the real HTTP endpoint with a disposable key. Public health returned 200, missing and random keys returned 401, and a valid key reached URL validation and returned 400 for a reserved unsupported URL. The following requests were warm. Aggregate container CPU from startup through the seven cases was 1.155 seconds with a 58.76 MiB peak and zero OOM kills.
+
+| Case | HTTP | Fields | Seconds |
+| --- | ---: | ---: | ---: |
+| Hamata short | 200 | 5 | 1.781 |
+| Elaris slug | 200 | 3 | 1.266 |
+| Cartiera | 200 | 5 | 1.359 |
+| Trondheim short | 200 | 5 | 1.094 |
+| Elaris numeric | 200 | 3 | 0.953 |
+| Hamata direct | 502 | 0 | 0.390 |
+| Trondheim direct | 200 | 5 | 9.657 |
+
+Additional local public listing samples used the same constrained image and the instrumented loopback benchmark. Memory is the cumulative peak within each worker. All had zero OOM kills and zero residual helper processes.
+
+| Case | HTTP | Fields | Seconds | CPU s | MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Shopee 310289819 | 502 | 0 | 1.30 | 0.055 | 54.8 |
+| TikTok guitar short | 502 | 0 | 1.03 | 0.034 | 55.9 |
+| Shopee 10949433639 | 502 | 0 | 1.07 | 0.040 | 57.7 |
+| Shopee Hana | 200 | 3 | 1.45 | 0.059 | 57.3 |
+| TikTok ampoule short | 502 | 0 | 1.01 | 0.032 | 58.4 |
+| Shopee serum | 200 | 3 | 1.19 | 0.046 | 59.0 |
+| Shopee 310289819 diagnostic | 502 | 0 | 0.72 | 0.041 | 59.4 |
+| TikTok Jenang short | 200 | 4 | 1.73 | 0.048 | 52.5 |
+| TikTok gamepad short | 502 | 0 | 1.14 | 0.034 | 53.0 |
+| Shopee Halvora short | 502 | 0 | 1.17 | 0.046 | 52.9 |
+
+Jenang provided all fields except original price. Guitar and ampoule returned tiny “not found” documents at the short host. Gamepad also lacked product data. Hana and serum had matching seller and item IDs, name, image and description, without public prices or a matching Product offer. The two older numeric examples lacked usable product data. The diagnostic for 310289819 found an entry without name, title, images, description or prices. Halvora redirected by 301 to Shopee's `/opaanlp` landing page. Its HTTP 200 response had no recognized listing IDs in the path, public Product schema, embedded product module or ordinary listing link. No verification or access page was bypassed. No reliable extraction fix was demonstrated by these failures.
+
+### Next action after login
+
+1. Confirm workspace quotas and no additional charges. Use a new `decision-workspace-scraper-lab` Free web service in Singapore, Docker root `scraper`, branch `work/marketplace-reliability`, auto-deploy off, health path `/health`, `TOKOPEDIA_HTTP_ONLY=1` and an independent random `SCRAPER_API_KEY`. Verify the deployed SHA and assigned hostname in Render. Never reuse production secrets.
+2. Run [benchmark_hosted.py](../scraper/tests/benchmark_hosted.py) with the scraper development dependencies, `PYTHONPATH=scraper` from the worktree root, and the test key in process-only `SCRAPER_LAB_API_KEY`. Pass the verified lab hostname followed by `hamata jenang elaris hana serum halvora cartiera trondheim elaris-id hamata-direct trondheim-direct cartiera trondheim`. The host guard excludes production. A mock transport verified failed-auth stopping, redirect refusal, successful sequencing and output redaction. No product payloads or key values are emitted.
+3. Match UTC request timestamps to Render logs and CPU and memory metrics where available. Measure a cold wake only after confirmed spin-down with no intervening requests. Keep first health latency separate from warm extraction. For failures capture safe reason codes before changing extraction. Recheck remaining allowances before any further deploy.
