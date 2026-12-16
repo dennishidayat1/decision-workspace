@@ -26,6 +26,8 @@ TOKOPEDIA_DESCRIPTION = '[data-testid="lblPDPDescriptionProduk"]'
 TOKOPEDIA_DETAILS = f"body:has(h1) :is({TOKOPEDIA_PRICE}, {TOKOPEDIA_DESCRIPTION})"
 TOKOPEDIA_OUTAGE = "Ada gangguan di rumah Toped"
 TOKOPEDIA_READY = f'{TOKOPEDIA_DETAILS}, #zeus-root :text-is("{TOKOPEDIA_OUTAGE}")'
+SHOPEE_STATE = 'script[data-module="cGNtYWxsLXByb2R1Y3RkZXRhaWxzcGFnZQ=="]'
+SHOPEE_IMAGE = re.compile(r"https://down-id\.img\.susercontent\.com/file/[A-Za-z0-9_-]+")
 
 
 class UpstreamError(Exception):
@@ -157,8 +159,23 @@ def shopee_prices(page: Selector, schema: dict) -> tuple[str | None, str | None]
     return current, None
 
 
+def shopee_preview(page: Selector) -> Product | None:
+    """Accept only a listing-specific public card, never site-wide or promotional copy."""
+    expected = shopee_ids(page.url)
+    canonical = page.css('meta[property="og:url"]::attr(content)').get()
+    if not expected or shopee_ids(canonical) != expected:
+        return None
+    title = page.css('meta[property="og:title"]::attr(content)').get() or ""
+    image = page.css('meta[property="og:image"]::attr(content)').get() or ""
+    match = re.fullmatch(r"Jual (.+) \| Shopee Indonesia", title.strip())
+    if not match or not clean_text(match[1]) or not SHOPEE_IMAGE.fullmatch(image):
+        return None
+    price, original = shopee_prices(page, {})
+    return make_product(match[1], price, original, image)
+
+
 def shopee_product(page: Selector) -> Product:
-    raw = page.css('script[data-module="cGNtYWxsLXByb2R1Y3RkZXRhaWxzcGFnZQ=="]::text').get()
+    raw = page.css(f"{SHOPEE_STATE}::text").get()
     schema = shopee_schema(page)
     item = {}
     if raw:
@@ -173,8 +190,12 @@ def shopee_product(page: Selector) -> Product:
                     item = entry
         except (KeyError, TypeError, ValueError, RecursionError):
             pass  # A matching public Product node may still be available.
-    name = item.get("name") or schema.get("name")
+    name = clean_text(item.get("name")) or clean_text(item.get("title")) or schema.get("name")
     if not clean_text(name):
+        if not raw:
+            preview = shopee_preview(page)
+            if preview:
+                return preview
         reason = "invalid_product_state" if raw else "missing_product_state"
         raise UpstreamError("The Shopee page did not contain product details.", reason)
     image = schema.get("image")
@@ -182,11 +203,11 @@ def shopee_product(page: Selector) -> Product:
         image = image[0] if image else None
     if isinstance(image, dict):
         image = image.get("url")
-    if item.get("image"):
-        image = f'https://down-id.img.susercontent.com/file/{item["image"]}'
-    if not isinstance(image, str) or not re.fullmatch(
-        r"https://down-id\.img\.susercontent\.com/file/[A-Za-z0-9_-]+", image,
-    ):
+    images = item.get("images")
+    file_id = item.get("image") or (images[0] if isinstance(images, list) and images else None)
+    if file_id:
+        image = f"https://down-id.img.susercontent.com/file/{file_id}"
+    if not isinstance(image, str) or not SHOPEE_IMAGE.fullmatch(image):
         image = None
     price, original = shopee_prices(page, schema)
     return make_product(name, price, original, image, item.get("description") or schema.get("description"))
@@ -218,7 +239,7 @@ def check_access(page: Selector, url: str) -> None:
 
 
 async def http_product_page(url: str, marketplace: str, *, final_attempt: bool = False) -> tuple[str, Selector | None]:
-    for _ in range(6):
+    for hop in range(6):
         url, _, host = product_url(url, marketplace)
         tokopedia_listing = (marketplace == "tokopedia" and host != "tk.tokopedia.com"
                               and not urlsplit(url).path.startswith("/t/"))
@@ -247,6 +268,7 @@ async def http_product_page(url: str, marketplace: str, *, final_attempt: bool =
                 if status >= 300:
                     raise UpstreamError(f"The marketplace returned HTTP {status}.", f"http_{status}") from error
                 if tokopedia_listing and error.code in (CurlECode.HTTP2_STREAM, CurlECode.OPERATION_TIMEDOUT):
+                    logger.info("tokopedia listing transport=%d", error.code)
                     if final_attempt:
                         if error.code == CurlECode.OPERATION_TIMEDOUT:
                             raise TimeoutError from error
@@ -273,6 +295,16 @@ async def http_product_page(url: str, marketplace: str, *, final_attempt: bool =
         page = Selector(content=response.content, url=url, encoding=response.encoding)
         if marketplace in {"tokopedia", "shopee"}:
             check_access(page, url)
+        if marketplace == "shopee":
+            logger.info(
+                "shopee listing status=%d redirects=%d bytes=%d ids=%d scripts=%d state=%d og=%d jsonld=%d",
+                response.status_code, hop, len(response.content), bool(shopee_ids(url)), len(page.css("script")),
+                bool(page.css(SHOPEE_STATE)), bool(page.css('meta[property="og:url"]')),
+                bool(page.css('script[type="application/ld+json"]')),
+            )
+        elif marketplace == "tokopedia":
+            logger.info("tokopedia listing status=%d redirects=%d bytes=%d shell=%d",
+                        response.status_code, hop, len(response.content), needs_rendering(page))
         return url, page
     raise UpstreamError("The marketplace link exceeded the redirect limit.", "redirect_limit")
 

@@ -46,6 +46,31 @@ class ProductTests(unittest.TestCase):
             image="https://cdn.example/image.jpg", description="Denim\n- Blue",
         ))
 
+    def test_shopee_public_card_requires_matching_listing_and_image(self):
+        url = "https://shopee.co.id/product/123/42"
+        html = (
+            '<meta property="og:title" content="Jual Jeans | Blue | Shopee Indonesia">'
+            '<meta property="og:url" content="https://shopee.co.id/Jeans-i.123.42">'
+            '<meta property="og:image" content="https://down-id.img.susercontent.com/file/id-abc">'
+            '<meta property="og:description" content="Beli sekarang, gratis ongkir">'
+        )
+        self.assertEqual(shopee_product(Selector(html, url=url)), Product(
+            name="Jeans | Blue", image="https://down-id.img.susercontent.com/file/id-abc",
+        ))
+        for invalid in (html.replace("123.42", "987.42"), html.replace("123.42", "123.99"),
+                        html.replace("Jual ", ""), html.replace("down-id.img.susercontent.com", "127.0.0.1"),
+                        html + '<script data-module="cGNtYWxsLXByb2R1Y3RkZXRhaWxzcGFnZQ==">{</script>'):
+            with self.assertRaises(UpstreamError):
+                shopee_product(Selector(invalid, url=url))
+
+    def test_shopee_title_and_gallery_recover_partial_item(self):
+        item = {"title": "Blue denim", "shop_id": 123, "images": ["first", "second"]}
+        payload = {"initialState": {"DOMAIN_CONTEXT": {"data": {"itemId": 42}},
+                                    "item": {"items": {"42": item}}}}
+        html = f'<script data-module="cGNtYWxsLXByb2R1Y3RkZXRhaWxzcGFnZQ==">{json.dumps(payload)}</script>'
+        self.assertEqual(shopee_product(Selector(html, url="https://shopee.co.id/product/123/42")),
+                         Product(name="Blue denim", image="https://down-id.img.susercontent.com/file/first"))
+
     def test_shopee_ignores_price_fields(self):
         item = {"name": "Jeans", "price": 10, "price_before_discount": 20,
                 "image": "abc", "description": "Denim"}
@@ -215,6 +240,16 @@ class OutboundTests(unittest.IsolatedAsyncioTestCase):
         '<div id="zeus-root"><h1>Jeans</h1>'
         '<div data-testid="lblPDPDetailProductPrice"><span>Rp100.000</span></div></div>'
     )
+
+    async def test_shopee_diagnostics_exclude_urls_and_page_content(self):
+        response = SimpleNamespace(status_code=200, encoding="utf-8", content=b"<script>privateBody</script>")
+        with patch("products.public_addresses", return_value=["8.8.8.8"]), \
+                patch("products.AsyncSession") as session, self.assertLogs("uvicorn.error", "INFO") as logs:
+            session.return_value.__aenter__.return_value.get = AsyncMock(return_value=response)
+            await http_product_page("https://shopee.co.id/product/123/42?secretValue", "shopee")
+        self.assertIn("ids=1 scripts=1 state=0 og=0 jsonld=0", logs.output[0])
+        for private in ("secretValue", "privateBody", "/product/"):
+            self.assertNotIn(private, logs.output[0])
 
     async def test_tokopedia_short_link_uses_server_rendered_html_without_browser(self):
         get = AsyncMock(side_effect=[
