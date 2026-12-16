@@ -2,7 +2,9 @@
 
 This standalone FastAPI service extracts public product details from TikTok Shop, Tokopedia, and Shopee Indonesia. It uses the POC's Scrapling selectors and JSON paths. All three marketplaces start with bounded, DNS-pinned HTTP.
 
-Tokopedia accepts server-rendered listings, including a heading with explicit product price metadata. On small workers a script-only shell, recognized outage, listing timeout or stream reset allows up to two more HTTP attempts after 3 and 12 seconds. Each attempt validates the resolved URL and DNS again. The total deadline remains 60 seconds. Login pages, security checks, HTTP 403 and 429 stop extraction. Persistent shells return HTTP 502 and a final timeout returns 504.
+Tokopedia accepts server-rendered listings, including a heading with explicit product price metadata. On small workers a script-only shell, recognized outage, listing timeout or stream reset allows two retries after 3 and 12 seconds. If both initial attempts failed at transport and the third returned the first script-only shell, the worker allows one final reload after 3 seconds. Each attempt validates the resolved URL and DNS again. The total deadline remains 60 seconds. Login pages, security checks, HTTP 403 and 429 stop extraction. Persistent shells return HTTP 502 and a final timeout returns 504.
+
+Shopee can resolve a JavaScript share landing page with numeric seller and item IDs to the corresponding public listing. A matching public social card can supply a name and image when embedded state is absent. Promotional text is excluded. Generic pages with no product evidence still return 502.
 
 Chromium fallback requires more than 512 MiB of free space under a detected cgroup v1 or v2 memory limit. With no visible limit the browser remains available locally and is disabled when `RENDER=true`. Set `TOKOPEDIA_HTTP_ONLY=1` to disable it explicitly, recommended on Render Free. Larger workers can render a shell or recover from a listing transport failure with Chromium. A recognized outage or unexpected browser closure then allows one HTTP reload.
 

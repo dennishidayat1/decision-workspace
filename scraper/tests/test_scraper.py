@@ -323,6 +323,33 @@ class OutboundTests(unittest.IsolatedAsyncioTestCase):
             proxy.assert_not_called()
 
     @patch.dict(os.environ, {"TOKOPEDIA_HTTP_ONLY": "1"})
+    async def test_first_shell_after_two_transport_failures_has_one_reload(self):
+        timeout = RequestException("timeout", code=CurlECode.OPERATION_TIMEDOUT)
+        shell = SimpleNamespace(status_code=200, content=b'<div id="zeus-root"></div>', encoding="utf-8")
+        good = SimpleNamespace(status_code=200, content=self.product_html.encode(), encoding="utf-8")
+        denied = SimpleNamespace(status_code=403)
+        for responses, success in [
+            ([timeout, timeout, shell, good], True),
+            ([timeout, timeout, shell, shell], False),
+            ([timeout, timeout, denied], False),
+            ([timeout, shell, shell], False),
+            ([shell, timeout, shell], False),
+        ]:
+            get = AsyncMock(side_effect=responses)
+            with patch("products.public_addresses", return_value=["8.8.8.8"]) as dns, \
+                    patch("products.AsyncSession") as session, patch("products.browser_proxy") as proxy, \
+                    patch("products.asyncio.sleep", new_callable=AsyncMock):
+                session.return_value.__aenter__.return_value.get = get
+                if success:
+                    _, product = await scrape(self.listing, "tokopedia")
+                    self.assertEqual(product.name, "Jeans")
+                else:
+                    with self.assertRaises(UpstreamError):
+                        await scrape(self.listing, "tokopedia")
+                self.assertEqual(dns.await_count, len(responses))
+                proxy.assert_not_called()
+
+    @patch.dict(os.environ, {"TOKOPEDIA_HTTP_ONLY": "1"})
     async def test_constrained_retries_stop_at_denial_or_budget(self):
         shell = SimpleNamespace(status_code=200, content=b'<div id="zeus-root"></div>', encoding="utf-8")
         for last, reason, attempts in [

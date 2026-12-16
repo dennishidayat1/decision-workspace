@@ -400,9 +400,20 @@ async def tokopedia_listing(url: str, page: Selector | None) -> tuple[str, Produ
     if not browser_fits():
         # A transient shell can be followed by fully rendered HTML. Reload only
         # the validated final URL, with one total deadline across all attempts.
+        received_html = page is not None
         for attempt, delay in enumerate((3, 12), start=1):
             await asyncio.sleep(delay)
             url, page = await http_product_page(url, "tokopedia", final_attempt=attempt == 2)
+            if not needs_rendering(page):
+                return url, tokopedia_product(page)
+            if attempt == 1 and page is not None:
+                received_html = True
+        # Two transport failures followed by the first actual shell leave no
+        # chance for the usual shell recovery. Allow one reload in that case.
+        if not received_html and not tokopedia_outage(page):
+            logger.info("tokopedia listing retry=first_shell_after_transport")
+            await asyncio.sleep(3)
+            url, page = await http_product_page(url, "tokopedia", final_attempt=True)
             if not needs_rendering(page):
                 return url, tokopedia_product(page)
         reason = "marketplace_outage" if tokopedia_outage(page) else "unrendered_listing"
