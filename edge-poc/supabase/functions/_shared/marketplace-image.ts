@@ -1,4 +1,4 @@
-type ImageMarketplace = "tiktok" | "tokopedia";
+type ImageMarketplace = "tiktok" | "tokopedia" | "shopee";
 
 const cdn = {
   tiktok: ["tiktokcdn.com", "tiktokcdn-us.com", "tiktokcdn-eu.com"],
@@ -33,6 +33,7 @@ const raster = {
 export function https(value: unknown): URL | undefined {
   if (
     typeof value !== "string" || value.length > 4096 ||
+    // deno-lint-ignore no-control-regex -- reject control characters before URL normalization
     /[\\\x00-\x20]/.test(value.trim())
   ) return;
   try {
@@ -45,10 +46,19 @@ export function https(value: unknown): URL | undefined {
 
 export function imageSource(raw: unknown, name: ImageMarketplace) {
   const url = https(raw);
-  return url &&
-      cdn[name].some((domain) =>
-        url.hostname === domain || url.hostname.endsWith(`.${domain}`)
-      )
+  if (!url) return;
+  if (name === "shopee") {
+    return url.hostname === "down-id.img.susercontent.com" &&
+        /^\/file\/[A-Za-z0-9_-]+$/.test(url.pathname)
+      ? url
+      : undefined;
+  }
+  if (name === "tiktok" && url.hostname === "p16-oec-sg.ibyteimg.com") {
+    return url;
+  }
+  return cdn[name].some((domain) =>
+      url.hostname === domain || url.hostname.endsWith(`.${domain}`)
+    )
     ? url
     : undefined;
 }

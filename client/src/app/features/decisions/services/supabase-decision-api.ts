@@ -26,6 +26,7 @@ const tiktokSources = new Set([
   'vt.tiktok.com', 'vm.tiktok.com', 'vt.tokopedia.com', 'shop-id.tokopedia.com',
 ]);
 const tokopediaSources = new Set(['tokopedia.com', 'www.tokopedia.com', 'm.tokopedia.com', 'tk.tokopedia.com']);
+const shopeeSources = new Set(['shopee.co.id', 'www.shopee.co.id', 's.shopee.co.id', 'shp.ee']);
 const tiktokCdns = ['tiktokcdn.com', 'tiktokcdn-us.com', 'tiktokcdn-eu.com'];
 
 function httpsHost(value: string | null | undefined) {
@@ -78,12 +79,13 @@ export class SupabaseDecisionApi extends DecisionApi {
 
   override supportsMarketplaceSource(sourceUrl: string | null | undefined) {
     const host = httpsHost(sourceUrl);
-    return tiktokSources.has(host) || tokopediaSources.has(host);
+    return tiktokSources.has(host) || tokopediaSources.has(host) || shopeeSources.has(host);
   }
 
   override isRecoverableMarketplaceImage(value: string) {
     const host = httpsHost(value);
     return super.isRecoverableMarketplaceImage(value) ||
+      host === 'p16-oec-sg.ibyteimg.com' || host === 'down-id.img.susercontent.com' ||
       tiktokCdns.some(domain => host === domain || host.endsWith(`.${domain}`));
   }
 

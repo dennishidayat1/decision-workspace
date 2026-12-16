@@ -1,6 +1,6 @@
 # Decision Workspace marketplace scraper
 
-This standalone FastAPI service extracts public product details from TikTok Shop, Tokopedia, and Shopee Indonesia. It uses the POC's Scrapling selectors and JSON paths. TikTok Shop and Shopee use HTTP with Scrapling's curl_cffi transport and HTML parser. Tokopedia launches Scrapling's headless Chromium session on demand.
+This standalone FastAPI service extracts public product details from TikTok Shop, Tokopedia, and Shopee Indonesia. It uses the POC's Scrapling selectors and JSON paths. All three marketplaces start with bounded, DNS-pinned HTTP. Tokopedia uses Chromium for a script-only shell or a listing transport timeout or stream reset. A recognized temporary outage or unexpected browser closure allows one HTTP reload within the same request deadline.
 
 ## Run locally
 
@@ -24,6 +24,17 @@ docker run --rm --init --memory 512m --memory-swap 512m --cpus 0.15 -e SCRAPER_A
 ```
 
 The image honors `PORT` and runs a single worker as a non-root user. Only one scrape runs at a time. Chromium closes after each Tokopedia request, and images, fonts, media and stylesheets are skipped during rendering. The service never downloads product images for storage. Constrained Docker timings and memory are useful local estimates. Host egress, throttling and cold starts can differ on Render.
+
+### Live local benchmarks
+
+Build the image above, then use PowerShell from the repository root. Each case runs a fresh local container with a generated, disposable API key. It makes live marketplace requests. The report includes HTTP status, available fields, wall time, request CPU seconds, cgroup v2 peak memory and OOM kills. The two Elaris URLs identify one listing, as do the two Hamata URLs.
+
+```powershell
+$benchmark = (Resolve-Path 'scraper/tests/benchmark_live.py').Path
+foreach ($listing in 'trondheim','cartiera','elaris','elaris-id','hamata','hamata-direct') {
+    docker run --rm --init --memory 512m --memory-swap 512m --cpus 0.15 --mount "type=bind,src=$benchmark,dst=/app/benchmark_live.py,readonly" decision-workspace-scraper python benchmark_live.py $listing
+}
+```
 
 ## Deploy to Render Free
 
@@ -77,6 +88,6 @@ Supported HTTPS short links include TikTok's `vt.tiktok.com` and `vm.tiktok.com`
 }
 ```
 
-Prices are source-formatted strings when available. Both Shopee price fields are always `null`. Other unavailable fields return `null`. A page must contain a product name to succeed. Errors use the same envelope with a null product and an error object containing `code` and `message`. HTTP status codes are 400 for disallowed URLs, 422 for invalid JSON input, 429 when busy, 502 for unusable upstream responses, and 504 for timeouts.
+Prices are strings when available. Shopee accepts explicitly denominated IDR product metadata or a matching public Product and Offer. Ambiguous embedded amounts and unavailable fields return `null`. The tested Elaris listing supplied neither price. A page must contain a product name to succeed. Errors use the same envelope with a null product and an error object containing `code` and `message`. HTTP status codes are 400 for disallowed URLs, 422 for invalid JSON input, 429 when busy, 502 for unusable upstream responses, and 504 for timeouts.
 
 Product links and HTTP redirects go through an exact hostname allowlist and must stay within the detected marketplace. HTTP and browser connections pin the public DNS addresses they validate. Chromium uses a loopback CONNECT proxy restricted to HTTPS on Tokopedia domains and its static CDN.

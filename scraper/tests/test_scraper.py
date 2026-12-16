@@ -6,7 +6,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import urlsplit
 
+from curl_cffi import CurlECode
+from curl_cffi.requests.exceptions import RequestException
 from fastapi import Response
+from patchright._impl._errors import TargetClosedError
 from scrapling import Selector
 
 from main import ScrapeRequest, scrape_product
@@ -16,6 +19,7 @@ from products import (
     Product,
     UpstreamError,
     http_product_page,
+    scrape,
     shopee_product,
     tiktok_product,
     tokopedia_product,
@@ -52,11 +56,72 @@ class ProductTests(unittest.TestCase):
             name="Jeans", image="https://down-id.img.susercontent.com/file/abc", description="Denim",
         ))
 
+    def test_shopee_accepts_explicit_idr_prices_without_guessing_units(self):
+        payload = {"initialState": {"DOMAIN_CONTEXT": {"data": {"itemId": 42}},
+                                    "item": {"items": {"42": {"name": "Jeans"}}}}}
+        markup = (
+            '<script data-module="cGNtYWxsLXByb2R1Y3RkZXRhaWxzcGFnZQ==">'
+            f'{json.dumps(payload)}</script>'
+            '<meta property="product:price:amount" content="120000.00">'
+            '<meta property="product:price:currency" content="IDR">'
+            '<meta property="product:sale_price:amount" content="90000">'
+            '<meta property="product:sale_price:currency" content="IDR">'
+        )
+        self.assertEqual(shopee_product(Selector(markup)), Product(
+            name="Jeans", price="Rp90000", original_price="Rp120000",
+        ))
+        for invalid in (markup.replace("IDR", "USD"), markup.replace("120000.00", "1.200").replace("90000", "-1")):
+            self.assertEqual(shopee_product(Selector(invalid)), Product(name="Jeans"))
+
+    def test_shopee_rejects_embedded_state_for_a_different_seller(self):
+        payload = {"initialState": {"DOMAIN_CONTEXT": {"data": {"itemId": 42}},
+                                    "item": {"items": {"42": {"name": "Jeans", "shop_id": 123}}}}}
+        html = f'<script data-module="cGNtYWxsLXByb2R1Y3RkZXRhaWxzcGFnZQ==">{json.dumps(payload)}</script>'
+        with self.assertRaises(UpstreamError):
+            shopee_product(Selector(html, url="https://shopee.co.id/product/999/42"))
+        self.assertEqual(shopee_product(Selector(html, url="https://shopee.co.id/Jeans-i.123.42")).name, "Jeans")
+
     def test_tiktok_security_check_is_not_a_product(self):
         page = Selector("<title>Security Check</title><h1>Verify</h1>")
         with self.assertRaises(UpstreamError) as failure:
             tiktok_product(page)
         self.assertEqual(failure.exception.reason, "security_check")
+
+    def test_shopee_schema_requires_the_requested_seller_and_item(self):
+        url = "https://shopee.co.id/Jeans-i.123.456"
+        offer = {
+            "@type": "Offer", "priceCurrency": "IDR", "price": "90000",
+            "priceSpecification": {
+                "priceType": "https://schema.org/StrikethroughPrice",
+                "priceCurrency": "IDR", "price": 120000,
+            },
+        }
+        product = {
+            "@type": "Product", "url": "https://shopee.co.id/product/123/456",
+            "name": "Jeans", "image": ["https://down-id.img.susercontent.com/file/id-abc"],
+            "description": "Blue denim", "offers": offer,
+        }
+
+        def page(data):
+            return Selector(f'<script type="application/ld+json">{json.dumps(data)}</script>', url=url)
+
+        recommendation = {**product, "name": "Other seller", "url": "https://shopee.co.id/product/999/456"}
+        self.assertEqual(shopee_product(page({"@graph": [recommendation, product]})), Product(
+            name="Jeans", price="Rp90000", original_price="Rp120000",
+            image=product["image"][0], description="Blue denim",
+        ))
+        with self.assertRaises(UpstreamError):
+            shopee_product(page(recommendation))
+        for excluded in (
+            {**offer, "validForMemberTier": "VIP"},
+            {**offer, "url": recommendation["url"]},
+            {**offer, "priceCurrency": "USD"},
+            [offer, offer],
+        ):
+            result = shopee_product(page({**product, "offers": excluded, "image": "https://127.0.0.1/file/x"}))
+            self.assertIsNone(result.price)
+            self.assertIsNone(result.original_price)
+            self.assertIsNone(result.image)
 
     def test_shopee_distinguishes_missing_state_from_invalid_state(self):
         pages = (
@@ -91,6 +156,14 @@ class ProductTests(unittest.TestCase):
         )
         self.assertEqual(tokopedia_product(page), Product(name="Jeans", description="Denim"))
 
+    def test_tokopedia_product_metadata_and_nested_heading(self):
+        page = Selector(
+            '<h1>Jeans <span>Blue</span></h1><meta property="og:type" content="product">'
+            '<meta property="product:price:currency" content="Rp">'
+            '<meta property="product:price:amount" content="189900">'
+        )
+        self.assertEqual(tokopedia_product(page), Product(name="Jeans Blue", price="Rp189900"))
+
     def test_short_link_detection(self):
         for url, expected in (
             ("https://vt.tiktok.com/example", "tiktok"),
@@ -114,6 +187,86 @@ class ProductTests(unittest.TestCase):
 
 
 class OutboundTests(unittest.IsolatedAsyncioTestCase):
+    listing = "https://www.tokopedia.com/shop/product"
+    product_html = (
+        '<div id="zeus-root"><h1>Jeans</h1>'
+        '<div data-testid="lblPDPDetailProductPrice"><span>Rp100.000</span></div></div>'
+    )
+
+    async def test_tokopedia_short_link_uses_server_rendered_html_without_browser(self):
+        get = AsyncMock(side_effect=[
+            SimpleNamespace(status_code=302, headers={"location": self.listing}),
+            SimpleNamespace(status_code=200, content=self.product_html.encode(), encoding="utf-8"),
+        ])
+        with patch("products.public_addresses", return_value=["8.8.8.8"]), patch("products.AsyncSession") as session, \
+                patch("products.browser_product_page") as browser:
+            session.return_value.__aenter__.return_value.get = get
+            result = await scrape("https://tk.tokopedia.com/example", "tokopedia")
+        self.assertEqual(result, (self.listing, Product(name="Jeans", price="Rp100.000")))
+        self.assertEqual(get.await_count, 2)
+        browser.assert_not_called()
+
+    async def test_tokopedia_renders_shell_and_retries_explicit_outage_only_once(self):
+        shell = Selector('<div id="zeus-root"></div>')
+        outage = Selector('<div id="zeus-root"><h2>Ada gangguan di rumah Toped</h2></div>', url=self.listing)
+        for retry in (outage, Selector(self.product_html)):
+            with patch("products.http_product_page", side_effect=[(self.listing, shell), (self.listing, retry)]) as get, \
+                    patch("products.browser_product_page", return_value=outage) as browser, \
+                    patch("products.asyncio.sleep", new_callable=AsyncMock):
+                if retry is outage:
+                    with self.assertRaises(UpstreamError) as error:
+                        await scrape(self.listing, "tokopedia")
+                    self.assertEqual(error.exception.reason, "marketplace_outage")
+                else:
+                    _, product = await scrape(self.listing, "tokopedia")
+                    self.assertEqual(product.price, "Rp100.000")
+                self.assertEqual(get.await_count, 2)
+                browser.assert_awaited_once()
+
+    async def test_access_restrictions_never_start_browser_or_retry(self):
+        for status, html in [(403, ""), (429, ""), (200, "<title>Security Check</title>"),
+                             (200, '<div id="zeus-root"><input type="password"></div>')]:
+            result = SimpleNamespace(status_code=status, content=html.encode(), encoding="utf-8")
+            get = AsyncMock(return_value=result)
+            with patch("products.public_addresses", return_value=["8.8.8.8"]), patch("products.AsyncSession") as session, \
+                    patch("products.browser_product_page") as browser:
+                session.return_value.__aenter__.return_value.get = get
+                with self.assertRaises(UpstreamError):
+                    await scrape(self.listing, "tokopedia")
+                get.assert_awaited_once()
+                browser.assert_not_called()
+
+    async def test_closed_browser_can_recover_once_with_http(self):
+        responses = [(self.listing, None), (self.listing, Selector(self.product_html))]
+        with patch("products.http_product_page", side_effect=responses) as get, \
+                patch("products.browser_product_page", side_effect=TargetClosedError()) as browser, \
+                patch("products.asyncio.sleep", new_callable=AsyncMock):
+            _, product = await scrape(self.listing, "tokopedia")
+        self.assertEqual(product.name, "Jeans")
+        self.assertEqual(get.await_count, 2)
+        browser.assert_awaited_once()
+
+    async def test_timeout_after_denied_headers_does_not_fall_back(self):
+        error = RequestException("timeout", code=CurlECode.OPERATION_TIMEDOUT,
+                                 response=SimpleNamespace(status_code=403))
+        with patch("products.public_addresses", return_value=["8.8.8.8"]), patch("products.AsyncSession") as session, \
+                patch("products.browser_product_page") as browser:
+            session.return_value.__aenter__.return_value.get = AsyncMock(side_effect=error)
+            with self.assertRaises(UpstreamError) as failure:
+                await scrape(self.listing, "tokopedia")
+            self.assertEqual(failure.exception.reason, "http_403")
+            browser.assert_not_called()
+
+    async def test_stream_reset_fallback_is_limited_to_tokopedia_listings(self):
+        get = AsyncMock(side_effect=RequestException("reset", code=CurlECode.HTTP2_STREAM))
+        with patch("products.public_addresses", return_value=["8.8.8.8"]), patch("products.AsyncSession") as session:
+            session.return_value.__aenter__.return_value.get = get
+            self.assertEqual(await http_product_page(self.listing, "tokopedia"), (self.listing, None))
+            with self.assertRaises(RequestException):
+                await http_product_page("https://tk.tokopedia.com/example", "tokopedia")
+            with self.assertRaises(RequestException):
+                await http_product_page("https://shp.ee/test", "shopee")
+
     async def test_http_dns_timeout_does_not_start_transport(self):
         with patch("products.public_addresses", side_effect=TimeoutError), patch("products.AsyncSession") as session:
             with self.assertRaises(MarketplaceDnsTimeout):

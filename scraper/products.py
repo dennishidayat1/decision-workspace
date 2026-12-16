@@ -3,11 +3,14 @@
 import asyncio
 import json
 import logging
+import re
 from time import monotonic
 from urllib.parse import urljoin, urlsplit
 
-from curl_cffi import CurlOpt
+from curl_cffi import CurlECode, CurlOpt
 from curl_cffi.requests import AsyncSession
+from curl_cffi.requests.exceptions import RequestException
+from patchright._impl._errors import TargetClosedError
 from pydantic import BaseModel
 from scrapling import Selector
 from scrapling.fetchers import AsyncStealthySession
@@ -19,6 +22,8 @@ logger = logging.getLogger("uvicorn.error")
 TOKOPEDIA_PRICE = '[data-testid="lblPDPDetailProductPrice"]'
 TOKOPEDIA_DESCRIPTION = '[data-testid="lblPDPDescriptionProduk"]'
 TOKOPEDIA_DETAILS = f"body:has(h1) :is({TOKOPEDIA_PRICE}, {TOKOPEDIA_DESCRIPTION})"
+TOKOPEDIA_OUTAGE = "Ada gangguan di rumah Toped"
+TOKOPEDIA_READY = f'{TOKOPEDIA_DETAILS}, #zeus-root :text-is("{TOKOPEDIA_OUTAGE}")'
 
 
 class UpstreamError(Exception):
@@ -79,44 +84,142 @@ def tiktok_product(page: Selector) -> Product:
     raise UpstreamError("The TikTok Shop page did not contain product details.")
 
 
+def idr_price(value: object, currency: object) -> str | None:
+    amount = clean_text(value)
+    if currency in ("IDR", "Rp") and amount and re.fullmatch(r"[1-9][0-9]{0,14}(?:\.0{1,2})?", amount):
+        return "Rp" + amount.split(".")[0]
+    return None
+
+
+def public_idr_price(page: Selector, field: str) -> str | None:
+    amount = page.css(f'meta[property="product:{field}:amount"]::attr(content)').get()
+    currency = page.css(f'meta[property="product:{field}:currency"]::attr(content)').get()
+    return idr_price(amount, currency)
+
+
+def shopee_ids(url: object) -> tuple[str, str] | None:
+    if not isinstance(url, str):
+        return None
+    try:
+        path = urlsplit(product_url(url, "shopee")[0]).path.rstrip("/")
+    except UnsafeDestination:
+        return None
+    match = re.search(r"-i\.([0-9]+)\.([0-9]+)$", path) or re.fullmatch(r"/product/([0-9]+)/([0-9]+)", path)
+    return match.groups() if match else None
+
+
+def shopee_schema(page: Selector) -> dict:
+    # Never borrow an offer from a recommendation or a different seller.
+    expected = shopee_ids(page.url)
+    if not expected:
+        return {}
+    for raw in page.css('script[type="application/ld+json"]::text').getall():
+        try:
+            data = json.loads(raw)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(data, dict) and isinstance(data.get("@graph"), list):
+            data = data["@graph"]
+        for node in data if isinstance(data, list) else [data]:
+            if not isinstance(node, dict) or node.get("@type") != "Product":
+                continue
+            if shopee_ids(node.get("url")) == expected:
+                return node
+    return {}
+
+
+def shopee_prices(page: Selector, schema: dict) -> tuple[str | None, str | None]:
+    regular = public_idr_price(page, "price")
+    sale = public_idr_price(page, "sale_price")
+    if sale and regular and int(sale[2:]) < int(regular[2:]):
+        return sale, regular
+    current = regular or sale
+    offer = schema.get("offers")
+    if not isinstance(offer, dict) or offer.get("@type") != "Offer" or "validForMemberTier" in offer:
+        return current, None
+    if "url" in offer and shopee_ids(offer["url"]) != shopee_ids(page.url):
+        return current, None
+    current = current or idr_price(offer.get("price"), offer.get("priceCurrency"))
+    specs = offer.get("priceSpecification")
+    original = None
+    for spec in specs if isinstance(specs, list) else [specs]:
+        if not isinstance(spec, dict) or "validForMemberTier" in spec:
+            continue
+        amount = idr_price(spec.get("price"), spec.get("priceCurrency"))
+        if "priceType" not in spec:
+            current = current or amount
+        elif spec["priceType"] in ("https://schema.org/StrikethroughPrice", "https://schema.org/ListPrice"):
+            original = amount
+    if current and original and int(original[2:]) > int(current[2:]):
+        return current, original
+    return current, None
+
+
 def shopee_product(page: Selector) -> Product:
     raw = page.css('script[data-module="cGNtYWxsLXByb2R1Y3RkZXRhaWxzcGFnZQ=="]::text').get()
-    if not raw:
-        raise UpstreamError("The Shopee page did not contain product details.", "missing_product_state")
-    try:
-        state = json.loads(raw)["initialState"]
-        item_id = state["DOMAIN_CONTEXT"]["data"]["itemId"]
-        item = state["item"]["items"][str(item_id)]
-    except (KeyError, TypeError, json.JSONDecodeError) as error:
-        raise UpstreamError(
-            "The Shopee page did not contain product details.", "invalid_product_state",
-        ) from error
-    if not isinstance(item, dict):
-        raise UpstreamError("The Shopee page did not contain product details.", "invalid_product_state")
-    image = "https://down-id.img.susercontent.com/file/" + item["image"] if item.get("image") else None
-    return make_product(item.get("name"), image=image, description=item.get("description"))
+    schema = shopee_schema(page)
+    item = {}
+    if raw:
+        try:
+            state = json.loads(raw)["initialState"]
+            item_id = str(state["DOMAIN_CONTEXT"]["data"]["itemId"])
+            entry = state["item"]["items"][item_id]
+            expected = shopee_ids(page.url)
+            if isinstance(entry, dict):
+                seller = clean_text(entry.get("shop_id") or entry.get("shopid"))
+                if not expected or (expected[1] == item_id and seller in (None, expected[0])):
+                    item = entry
+        except (KeyError, TypeError, ValueError, RecursionError):
+            pass  # A matching public Product node may still be available.
+    name = item.get("name") or schema.get("name")
+    if not clean_text(name):
+        reason = "invalid_product_state" if raw else "missing_product_state"
+        raise UpstreamError("The Shopee page did not contain product details.", reason)
+    image = schema.get("image")
+    if isinstance(image, list):
+        image = image[0] if image else None
+    if isinstance(image, dict):
+        image = image.get("url")
+    if item.get("image"):
+        image = f'https://down-id.img.susercontent.com/file/{item["image"]}'
+    if not isinstance(image, str) or not re.fullmatch(
+        r"https://down-id\.img\.susercontent\.com/file/[A-Za-z0-9_-]+", image,
+    ):
+        image = None
+    price, original = shopee_prices(page, schema)
+    return make_product(name, price, original, image, item.get("description") or schema.get("description"))
 
 
 def tokopedia_product(page: Selector) -> Product:
-    price = page.css(f"{TOKOPEDIA_PRICE}::text").get()
+    price = clean_text("".join(page.css(f"{TOKOPEDIA_PRICE} ::text").getall()))
+    if not price and page.css('meta[property="og:type"][content="product"]'):
+        price = public_idr_price(page, "price")
     description = "\n".join(page.css(f"{TOKOPEDIA_DESCRIPTION} ::text").getall())
     if not clean_text(price) and not clean_text(description):
         raise UpstreamError("The Tokopedia page did not contain product details.")
     return make_product(
-        page.css("h1::text").get(),
+        page.xpath("normalize-space((//h1)[1])").get(),
         price,
-        page.css('[data-testid="lblPDPDetailOriginalPrice"]::text').get(),
+        "".join(page.css('[data-testid="lblPDPDetailOriginalPrice"] ::text').getall()),
         page.css('meta[property="og:image"]::attr(content)').get(),
         description,
     )
 
 
+def check_access(page: Selector, url: str) -> None:
+    title = (page.css("title::text").get() or "").strip().lower()
+    path = urlsplit(url).path.lower()
+    if title in {"security check", "access denied", "captcha"} or path.startswith(("/verify/", "/captcha/")):
+        raise UpstreamError("The marketplace requires verification.", "security_check")
+    if path.startswith(("/buyer/login", "/login")) or page.css('input[type="password"]'):
+        raise UpstreamError("The marketplace requires sign-in.", "login_required")
+
+
 async def http_product_page(url: str, marketplace: str) -> tuple[str, Selector | None]:
     for _ in range(6):
         url, _, host = product_url(url, marketplace)
-        if (marketplace == "tokopedia" and host != "tk.tokopedia.com"
-                and not urlsplit(url).path.startswith("/t/")):
-            return url, None  # Only the short-link hops need the HTTP client for Tokopedia.
+        tokopedia_listing = (marketplace == "tokopedia" and host != "tk.tokopedia.com"
+                              and not urlsplit(url).path.startswith("/t/"))
         try:
             ips = await public_addresses(host)
         except TimeoutError as error:
@@ -134,7 +237,16 @@ async def http_product_page(url: str, marketplace: str) -> tuple[str, Selector |
                 CurlOpt.MAXFILESIZE_LARGE: 4 * 1024 * 1024,
             },
         ) as session:
-            response = await session.get(url, allow_redirects=False)
+            try:
+                response = await session.get(url, allow_redirects=False)
+            except RequestException as error:
+                # A navigation can still succeed after a transport-level stream reset.
+                status = getattr(error.response, "status_code", 0)
+                if status >= 300:
+                    raise UpstreamError(f"The marketplace returned HTTP {status}.", f"http_{status}") from error
+                if tokopedia_listing and error.code in (CurlECode.HTTP2_STREAM, CurlECode.OPERATION_TIMEDOUT):
+                    return url, None
+                raise
         if response.status_code in {301, 302, 303, 307, 308}:
             location = response.headers.get("location")
             if not location:
@@ -148,11 +260,14 @@ async def http_product_page(url: str, marketplace: str) -> tuple[str, Selector |
             raise UpstreamError(
                 f"The marketplace returned HTTP {response.status_code}.", f"http_{response.status_code}",
             )
-        if marketplace == "tokopedia":
+        if marketplace == "tokopedia" and not tokopedia_listing:
             raise UpstreamError(
                 "The Tokopedia short link did not redirect to a product page.", "short_link_no_redirect",
             )
-        return url, Selector(content=response.content, url=url, encoding=response.encoding)
+        page = Selector(content=response.content, url=url, encoding=response.encoding)
+        if marketplace in {"tokopedia", "shopee"}:
+            check_access(page, url)
+        return url, page
     raise UpstreamError("The marketplace link exceeded the redirect limit.", "redirect_limit")
 
 
@@ -175,20 +290,53 @@ async def browser_product_page(url: str, proxy: str) -> Selector:
             "--renderer-process-limit=2",
         ],
     ) as browser:
-        page = await browser.fetch(url, wait_selector=TOKOPEDIA_DETAILS)
+        logger.info("tokopedia browser startup_ms=%d", (monotonic() - started) * 1000)
+        page = await browser.fetch(url, wait_selector=TOKOPEDIA_READY)
     logger.info("tokopedia browser status=%d elapsed_ms=%d", page.status, (monotonic() - started) * 1000)
     if not 200 <= page.status < 300:
         raise UpstreamError(f"Tokopedia returned HTTP {page.status}.", f"http_{page.status}")
     product_url(page.url, "tokopedia")
+    check_access(page, page.url)
     return page
+
+
+def tokopedia_outage(page: Selector) -> bool:
+    return any(text.strip() == TOKOPEDIA_OUTAGE for text in page.css("#zeus-root ::text").getall())
+
+
+async def tokopedia_listing(url: str, page: Selector | None) -> tuple[str, Product]:
+    reason = "marketplace_outage"
+    if page is None or not tokopedia_outage(page):
+        if page is not None:
+            # Server-rendered listings already contain the same product DOM as Chromium.
+            if not page.css("#zeus-root") or (
+                page.css("h1") and page.css(f"{TOKOPEDIA_PRICE}, {TOKOPEDIA_DESCRIPTION}")
+            ):
+                return url, tokopedia_product(page)
+        try:
+            async with browser_proxy() as proxy:
+                page = await browser_product_page(url, proxy)
+        except TargetClosedError:
+            reason = "browser_closed"
+        else:
+            url = product_url(page.url, "tokopedia")[0]
+            if not tokopedia_outage(page):
+                return url, tokopedia_product(page)
+
+    # A closed browser or Tokopedia's explicit reload prompt gets one pinned
+    # HTTP attempt within the original deadline. Never start a second browser.
+    logger.info("tokopedia retrying listing once reason=%s", reason)
+    await asyncio.sleep(1)
+    url, page = await http_product_page(url, "tokopedia")
+    if page is None or tokopedia_outage(page) or not page.css("h1"):
+        raise UpstreamError("Tokopedia is temporarily unavailable.", reason)
+    return url, tokopedia_product(page)
 
 
 async def scrape(url: str, marketplace: str) -> tuple[str, Product]:
     async with asyncio.timeout(60 if marketplace == "tokopedia" else 18):
         url, page = await http_product_page(url, marketplace)
         if marketplace == "tokopedia":
-            async with browser_proxy() as proxy:
-                page = await browser_product_page(url, proxy)
-            return product_url(page.url, marketplace)[0], tokopedia_product(page)
+            return await tokopedia_listing(url, page)
         extractor = tiktok_product if marketplace == "tiktok" else shopee_product
         return url, extractor(page)

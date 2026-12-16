@@ -40,7 +40,11 @@ const hosts = {
   ],
   shopee: ["shopee.co.id", "www.shopee.co.id", "s.shopee.co.id", "shp.ee"],
 } satisfies Record<Marketplace, string[]>;
-const labels = { tiktok: "TikTok Shop", tokopedia: "Tokopedia" };
+const labels = {
+  tiktok: "TikTok Shop",
+  tokopedia: "Tokopedia",
+  shopee: "Shopee",
+};
 const bucket = "marketplace-images";
 const id = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 class Problem extends Error {
@@ -158,7 +162,7 @@ export function createWorkspaceMarketplace(
       const response = await call(
         endpoint,
         json({ url: url.href }, headers),
-        name === "tokopedia" ? 95_000 : 20_000,
+        name === "tiktok" ? 20_000 : 95_000,
       );
       if (response.status === 504) {
         throw new Problem(
@@ -283,7 +287,7 @@ export function createWorkspaceMarketplace(
     }
     const url = https(current.SourceUrl);
     const name = url && marketplace(url);
-    if (!url || !name || name === "shopee") {
+    if (!url || !name) {
       throw new Problem(
         422,
         "source_url_unsupported",
@@ -441,14 +445,18 @@ export function createWorkspaceMarketplace(
           "Supply a supported product URL.",
         );
       }
-      if (name === "shopee") {
-        throw new Problem(
-          422,
-          "manual_entry_required",
-          "Enter this Shopee product manually.",
-        );
-      }
-      const { product, canonicalUrl } = await scrape(url, name, caller);
+      const { product, canonicalUrl } = await scrape(url, name, caller).catch(
+        (error) => {
+          if (name === "shopee" && error instanceof Problem) {
+            throw new Problem(
+              422,
+              "manual_entry_required",
+              "Enter this Shopee product manually.",
+            );
+          }
+          throw error;
+        },
+      );
       const image = await importImage(product.image, name);
       return Response.json({
         sourceUrl: url.href,

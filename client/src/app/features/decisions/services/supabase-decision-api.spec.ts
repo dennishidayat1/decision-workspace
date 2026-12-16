@@ -164,6 +164,16 @@ describe('Supabase DecisionApi adapter', () => {
     expect(api.getMarketplaceImageUrl(stored)).toBe(stored);
   });
 
+  it('recognizes the supported Shopee sources and observed image hosts for recovery', () => {
+    expect(api.supportsMarketplaceSource('https://shp.ee/item')).toBe(true);
+    expect(api.supportsMarketplaceSource('https://s.shopee.co.id/item')).toBe(true);
+    expect(api.supportsMarketplaceSource('https://shopee.co.id/product/123/456')).toBe(true);
+    expect(api.supportsMarketplaceSource('https://shopee.co.id.evil.test/item')).toBe(false);
+    expect(api.isRecoverableMarketplaceImage('https://down-id.img.susercontent.com/file/abc')).toBe(true);
+    expect(api.isRecoverableMarketplaceImage('https://p16-oec-sg.ibyteimg.com/image')).toBe(true);
+    expect(api.isRecoverableMarketplaceImage('https://other.ibyteimg.com/image')).toBe(false);
+  });
+
   it('automatically recovers a failed TikTok CDN image once and applies only the image fields', () => {
     const state = TestBed.inject(DecisionState);
     const recovery = TestBed.inject(OptionImageRecovery);

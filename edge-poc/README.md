@@ -139,7 +139,7 @@ limit and a 4 MiB HTML cap.
 
 ## Workspace marketplace integration
 
-`workspace-marketplace` is a separate authenticated Edge Function for the Angular Supabase adapter. It validates the caller through Supabase Auth, forwards TikTok Shop to `marketplace-http`, forwards Tokopedia to the Render Scrapling service, and returns `manual_entry_required` for Shopee. The existing extraction function and scraper are unchanged.
+`workspace-marketplace` is a separate authenticated Edge Function for the Angular Supabase adapter. It validates the caller through Supabase Auth and forwards TikTok Shop to `marketplace-http`. On the local marketplace reliability branch it sends Tokopedia and Shopee to the Render Scrapling service. Shopee falls back to `manual_entry_required` when extraction fails. The original `marketplace-http` POC results above describe its own HTTP transport. See the [isolated trial results](../docs/cutover-marketplace-progress.md) for the current validation status.
 
 The function uses the Supabase runtime values `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY`. Configure these additional server-side values when the environment is ready.
 
