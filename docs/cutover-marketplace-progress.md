@@ -197,3 +197,71 @@ Jenang provided all fields except original price. Guitar and ampoule returned ti
 1. Confirm workspace quotas and no additional charges. Use a new `decision-workspace-scraper-lab` Free web service in Singapore, Docker root `scraper`, branch `work/marketplace-reliability`, auto-deploy off, health path `/health`, `TOKOPEDIA_HTTP_ONLY=1` and an independent random `SCRAPER_API_KEY`. Verify the deployed SHA and assigned hostname in Render. Never reuse production secrets.
 2. Run [benchmark_hosted.py](../scraper/tests/benchmark_hosted.py) with the scraper development dependencies, `PYTHONPATH=scraper` from the worktree root, and the test key in process-only `SCRAPER_LAB_API_KEY`. Pass the verified lab hostname followed by `hamata jenang elaris hana serum halvora cartiera trondheim elaris-id hamata-direct trondheim-direct cartiera trondheim`. The host guard excludes production. A mock transport verified failed-auth stopping, redirect refusal, successful sequencing and output redaction. No product payloads or key values are emitted.
 3. Match UTC request timestamps to Render logs and CPU and memory metrics where available. Measure a cold wake only after confirmed spin-down with no intervening requests. Keep first health latency separate from warm extraction. For failures capture safe reason codes before changing extraction. Recheck remaining allowances before any further deploy.
+
+### Render authentication and allowance check (2026-12-16)
+
+The user completed the Render CLI login. Verified authentication and selected the sole workspace, My Workspace, in the local CLI. Both existing services use Free compute and Starter builds in Singapore. No lab service existed. The remote lab branch still pointed to `2d61dca`. The prepared create request explicitly selects Free, Docker, the lab branch, root `scraper`, health path `/health`, previews off and auto-deployment off. Its local checks passed without submitting a create request.
+
+Read-only December service data showed one deployment per existing service, under three minutes of combined elapsed deployment time, and approximately 0.36 MB of combined reported bandwidth. These figures exclude any resources absent from the current inventory and do not establish billable usage. The Render public OpenAPI schema has service metrics but no workspace remaining-allowance endpoint. The CLI workspace details omit billing balances too. Check [Monthly Included Usage](https://dashboard.render.com/billing#included-usage) for Free hours, bandwidth and pipeline minutes before creating the lab. Do not infer a zero-cost guarantee from the Free compute plan.
+
+The historical Free scraper reported limits of 0.15 CPU and approximately 512 MiB on December 5. CPU and memory metrics were accessible at 30-second resolution. Report sampled usage separately from per-request timings and kernel peaks. A read-only log search returned no matches for the earlier Shopee request ID or the marketplace name. The prior hosted failure remains unattributed. No production requests or settings changes were needed for these checks.
+
+## Isolated hosted validation (2026-12-16 UTC)
+
+The user confirmed workspace usage of 3.53/750 Free hours, 0 MB/5 GB, 2/25 services and 1/500 pipeline minutes. Created only `decision-workspace-scraper-lab` on Render Free in Singapore with Starter builds, HTTP-only mode, an independent random API key, previews and auto-deploy off. All deploys came from `work/marketplace-reliability` with root `scraper`. Render reported 0.15 CPU and 512 MiB. Neither existing service was targeted. The following results supersede the preparation blockers above.
+
+### Warm hosted runs
+
+Each cell gives seconds from the external client. HTTP 200 and five fields unless marked. Four fields omit original price. All HTTP 502 results had zero fields. A dash means the case was skipped. Deployment health checks run before a new build becomes live, so these first client health requests were already warm.
+
+| Input | 2d61dca | 346c081 | 00ccb32 |
+| --- | ---: | ---: | ---: |
+| Health | 0.187 | 0.225 | 0.139 |
+| TikTok Hamata short | 0.947 | 1.182 | 1.005 |
+| TikTok Jenang short | 0.974 (4) | 1.444 (4) | 0.996 (4) |
+| TikTok Hamata direct | 0.076 (502) | — | — |
+| Tokopedia Cartiera | 3.267, 13.416 | 4.669 | 31.158 |
+| Tokopedia Trondheim short | 12.382, 2.706 | 16.712 | 36.094 (502) |
+| Tokopedia Trondheim direct | 13.216 | 12.916 | 4.954 |
+| Tokopedia Erigo | — | 14.372 | 3.711 |
+| Tokopedia 3Second | — | 1.333 (4) | 0.900 (4) |
+| Shopee Elaris | 0.189 (502) | 0.316 (502) | 0.095 (502) |
+| Shopee Elaris numeric | 0.185 (502) | 0.263 (502) | 0.079 (502) |
+| Shopee Hana | 0.184 (502) | 0.242 (502) | 0.102 (502) |
+| Shopee serum | 0.185 (502) | 0.139 (502) | 0.097 (502) |
+| Shopee Halvora short | 0.219 (502) | 0.329 (502) | 0.355 (502) |
+| Shopee pouch short | — | — | 0.229 (502) |
+
+Public health returned 200. Missing and random keys returned 401. A valid lab key reached URL validation and returned 400 for a reserved invalid domain, then allowed real imports. TikTok's direct link returned a security check. No further requests were made to that direct URL. Both TikTok short links continued to work.
+
+### Diagnosis and fixes
+
+- `346c081` added structural diagnostics without payloads, URLs or credentials. Shopee can recover a matching title and picture from a public card only when its seller/item pair, image host and title format match. A saved listing reduced to public meta tags yielded exactly the same name and image. The promotional description was excluded. Partial embedded records can also use the verified title and first gallery image fields. All 35 tests passed.
+- Direct Shopee inputs returned upstream HTTP 200 with **157,003 bytes, 12 scripts, no embedded product module, no Open Graph URL and no JSON-LD** in Singapore. The later diagnostics also found no requested item ID in these bodies. Locally, Elaris, Hana and serum returned 835,577, 851,290 and 779,612 bytes with 23–24 scripts and embedded state. Their local imports yielded three fields in 1.25, 1.18 and 0.77 seconds. The cause of the response difference is unknown. The available evidence does not establish an IP block or a region policy.
+- `00ccb32` fixed the Shopee short-link path. Two links led to `/opaanlp/{seller}/{item}` pages containing a JavaScript prompt. The two IDs matched the public records for a cotton shirt and a pouch. A validated canonical product request recovered name, image and description for each locally. In Singapore both 206,535-byte share pages led to the correct product paths but received the same generic 157,003-byte response. The resolver ignores query destinations, consumes the existing redirect budget, rechecks DNS, and rejects identity changes or known sign-in and verification pages. All 37 tests passed.
+- The new Erigo and 3Second listings matched the local field counts, five in 13.23 seconds and four in 6.44 seconds locally. For Trondheim, the hosted retry recovered a 22,654-byte shell with a 286,604-byte listing. Cartiera recovered after a shell and timeout. One Trondheim short-link run received two transport timeouts and then a 22,619-byte shell, exhausting all three attempts. `c69e2c2` permits one extra reload only if the first HTML after two transport failures is a shell. Repeated HTML shells, outages and access denials do not get that extra attempt. The original 60-second deadline remains. All 38 tests passed, including simulated recovery, denial and exhaustion.
+
+### Final hosted revision and suspension (2026-12-19 UTC)
+
+Render confirmed `c69e2c244e542abb87918369fb9d4cbc28b4e38c` live. On December 16 the external process stopped reporting to the session after three product results. Render access logs supplied the remaining HTTP statuses in request order. No client timings or field counts are inferred for those six cases. No hosted trace showed the special fourth attempt, so its effect on reliability remains unmeasured.
+
+| Input | Dec 16 HTTP / client seconds | Dec 19 HTTP / client seconds | Dec 19 fields |
+| --- | --- | --- | ---: |
+| Tokopedia Trondheim short | 200 / 4.809 | 200 / 0.940 | 5 |
+| Tokopedia Cartiera | 200 / 1.035 | 200 / 10.319 | 5 |
+| Tokopedia Erigo | 200 / 6.219 | 200 / 3.048 | 5 |
+| Tokopedia 3Second | 200 / logs only | 200 / 4.181 | 4 |
+| Tokopedia Trondheim direct | 200 / logs only | 200 / 2.294 | 5 |
+| TikTok Hamata short | 200 / logs only | 200 / 1.034 | 5 |
+| TikTok Jenang short | 200 / logs only | 200 / 1.022 | 4 |
+| Shopee Elaris | 502 / logs only | 502 / 0.219 | 0 |
+| Shopee pouch short | 502 / logs only | 502 / 0.297 | 0 |
+| Shopee Hana | — | 502 / 0.306 | 0 |
+| Shopee Halvora short | — | 502 / 0.339 | 0 |
+| Shopee serum | — | 502 / 0.178 | 0 |
+| Shopee Elaris numeric | — | 502 / 0.206 | 0 |
+
+- Across four builds, the access log showed 34 product successes and 26 failures. Tokopedia succeeded on 24/25, TikTok short links on 10/10, TikTok direct on 0/1 and Shopee on 0/24. These are repeated requests for a small sample of products. Six rounds of auth checks produced 12 expected 401s and six expected 400s. The final Shopee responses were 157,001 bytes with no requested item marker, embedded state, Open Graph URL or JSON-LD. No appropriate public details were available to reconstruct a listing.
+- The worker shut down on December 16 at 16:43:05. On December 19 the first health probe at 06:03:11 returned a non-JSON 502 in 0.927 s. The next public probe took 27.898 s and reached 200 about 40 seconds after the initial probe, including the interval between calls. Startup completed at 06:03:49.937. Warm health was 0.578 s. The local benchmark now records time to readiness and retries one public health request after a gateway error. Four mock cases passed covering warm, cold, persistent failure and denial. It never repeats an authenticated request automatically.
+- Render's 30-second samples reached 67.0 MiB and 0.0553 CPU with limits of 512 MiB and 0.15 CPU. These are sampled maxima, not instantaneous peaks. No OOM or failed deployment events appeared. Four Starter build intervals totaled about 139 seconds. The hourly bandwidth query returned approximately 0.36 MB at the time of review. Usage reporting can lag, and billing balances are dashboard-only.
+- Render recorded `service_suspended` at 06:04:40 UTC on December 19. Confirmed only the lab was suspended. Both pre-existing services remained on main and unsuspended. Auto-deploy was off. No production promotion or cutover changes. Keep the lab suspended. Further Shopee work needs an authorized source that actually supplies product details from the hosted environment. Preserve manual entry for missing fields and unavailable listings.

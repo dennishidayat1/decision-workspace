@@ -6,7 +6,7 @@ import os
 import re
 import secrets
 from datetime import datetime, timezone
-from time import perf_counter
+from time import perf_counter, sleep
 
 import httpx
 
@@ -69,9 +69,16 @@ def probe(client, label, url=None, key=None):
 
 
 def run(client, key, labels):
+    started = perf_counter()
     health = probe(client, "first-health")
+    # A sleeping Render worker can briefly return a gateway error. Only the
+    # public readiness probe is safe to repeat, never a product request.
+    if health.get("http") in (502, 503, 504):
+        sleep(5)
+        health = probe(client, "retry-health")
     if health.get("http") != 200 or not health.get("healthy"):
         raise SystemExit("Health check failed.")
+    print(json.dumps({"ready_seconds": round(perf_counter() - started, 3)}), flush=True)
     # A reserved, unsupported URL verifies authorization without marketplace traffic.
     for label, supplied, expected, code in (
         ("missing-key", None, 401, "unauthorized"),
