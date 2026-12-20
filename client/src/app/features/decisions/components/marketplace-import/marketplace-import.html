@@ -18,7 +18,6 @@
           fill="clear"
           class="close-button"
           aria-label="Close marketplace import"
-          [disabled]="isLoading()"
           (click)="close()"
         >
           <ion-icon name="close-outline" />
@@ -31,7 +30,7 @@
 
         @if (isLoading()) {
 
-          <div class="loading-state">
+          <div class="loading-state" role="status">
             <ion-spinner name="crescent" />
 
             <ion-text>
@@ -41,7 +40,7 @@
             </ion-text>
 
             <ion-note>
-              This usually takes a moment.
+              The first import can take a minute. You can cancel and enter the details manually.
             </ion-note>
           </div>
 
@@ -163,9 +162,9 @@
           <ion-button
             type="button"
             fill="clear"
-            disabled
+            (click)="close()"
           >
-            Cancel
+            Cancel and continue manually
           </ion-button>
 
         } @else if (error()) {

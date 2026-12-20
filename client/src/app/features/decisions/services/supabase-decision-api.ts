@@ -1,8 +1,8 @@
-import { HttpClient, HttpErrorResponse } from '@angular/common/http';
+import { HttpClient, HttpContext, HttpErrorResponse } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { EMPTY, catchError, defer, expand, forkJoin, map, reduce, switchMap, takeUntil, throwError } from 'rxjs';
 import { environment } from '../../../../environments/environment';
-import { WorkspaceConnection } from '../../../core/workspace-connection';
+import { marketplacePreview, WorkspaceConnection } from '../../../core/workspace-connection';
 import { CreateCriterionRequest } from '../models/create-criterion-request';
 import { CreateDecisionOptionAttributeRequest } from '../models/create-decision-option-attribute-request';
 import { CreateDecisionOptionRequest } from '../models/create-decision-option-request';
@@ -75,22 +75,27 @@ export class SupabaseDecisionApi extends DecisionApi {
     return `${environment.supabaseUrl}/functions/v1/marketplace-image`;
   }
 
-  override get marketplaceLinkPrompt() { return 'Paste a TikTok Shop, Tokopedia or Shopee product link.'; }
+  override get marketplaceLinkPrompt() { return 'Paste a TikTok Shop short link or a Tokopedia link. Enter Shopee products manually.'; }
 
   override supportsMarketplaceSource(sourceUrl: string | null | undefined) {
     const host = httpsHost(sourceUrl);
-    return tiktokSources.has(host) || tokopediaSources.has(host) || shopeeSources.has(host);
+    return tiktokSources.has(host) || tokopediaSources.has(host);
   }
 
   override isRecoverableMarketplaceImage(value: string) {
     const host = httpsHost(value);
     return super.isRecoverableMarketplaceImage(value) ||
-      host === 'p16-oec-sg.ibyteimg.com' || host === 'down-id.img.susercontent.com' ||
+      host === 'p16-oec-sg.ibyteimg.com' ||
       tiktokCdns.some(domain => host === domain || host.endsWith(`.${domain}`));
   }
 
   override previewMarketplaceLink(request: PreviewMarketplaceLinkRequest) {
-    return this.rest.post<MarketplaceLinkPreviewResponse>(this.marketplaceUrl, { action: 'preview', url: request.url });
+    if (shopeeSources.has(httpsHost(request.url))) {
+      return throwError(() => new HttpErrorResponse({ status: 422, error: { code: 'manual_entry_required' } }));
+    }
+    return this.rest.post<MarketplaceLinkPreviewResponse>(this.marketplaceUrl, { action: 'preview', url: request.url }, {
+      context: new HttpContext().set(marketplacePreview, true),
+    });
   }
 
   override refreshOptionImage(decisionId: string, optionId: string, expectedUpdatedAt: string, replaceThumbnail = false) {

@@ -1,5 +1,6 @@
 import {
   Component,
+  DestroyRef,
   inject,
   output,
   signal,
@@ -30,7 +31,8 @@ import { addIcons } from 'ionicons';
 
 import { DecisionApi } from '../../services/decision-api';
 import { MarketplaceLinkPreviewResponse } from '../../models/marketplace-link-preview-response';
-import { finalize } from 'rxjs';
+import { finalize, Subject, takeUntil, timeout } from 'rxjs';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 addIcons({
   closeOutline,
@@ -55,7 +57,9 @@ addIcons({
   styleUrl: './marketplace-import.scss',
 })
 export class MarketplaceImportForm {
-  protected  readonly decisionApi = inject(DecisionApi);
+  protected readonly decisionApi = inject(DecisionApi);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly cancel = new Subject<void>();
 
   readonly productSelected = output<MarketplaceLinkPreviewResponse>();
 
@@ -72,6 +76,7 @@ export class MarketplaceImportForm {
   }
 
   open(): void {
+    this.cancel.next();
     this.error.set(null);
     this.preview.set(null);
     this.urlControl.setValue('');
@@ -79,15 +84,13 @@ export class MarketplaceImportForm {
   }
 
   close(): void {
-    if (this.isLoading()) {
-      return;
-    }
-
+    this.cancel.next();
     this.isOpen.set(false);
     this.reset();
   }
 
   previewLink(): void {
+    if (!this.isOpen() || this.isLoading()) return;
     const url = this.urlControl.value.trim();
 
     if (!url) {
@@ -101,7 +104,12 @@ export class MarketplaceImportForm {
 
     this.decisionApi
       .previewMarketplaceLink({ url })
-      .pipe(finalize(() => this.isLoading.set(false)))
+      .pipe(
+        timeout(120_000),
+        takeUntil(this.cancel),
+        takeUntilDestroyed(this.destroyRef),
+        finalize(() => this.isLoading.set(false)),
+      )
       .subscribe({
         next: (preview) => {
           this.preview.set(preview);
@@ -111,12 +119,9 @@ export class MarketplaceImportForm {
             this.error.set('Enter this Shopee product manually.');
             return;
           }
-          console.error(
-            'Failed to preview marketplace link:',
-            error,
-          );
-
-          this.error.set('We couldn’t import this product. Check the link and try again.');
+          this.error.set(error.status === 0 || error.status >= 500 || error.name === 'TimeoutError'
+            ? 'The marketplace is unavailable. Try again later or enter the details manually.'
+            : 'Check the link or enter the product details manually.');
         },
       });
   }

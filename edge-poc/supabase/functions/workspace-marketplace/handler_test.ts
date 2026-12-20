@@ -23,11 +23,10 @@ function fixture(patch: {
   image?: string;
   imageResponse?: () => Response;
   uploadOk?: boolean;
-  shopee?: boolean;
-  scraperStatus?: number;
 } = {}) {
   const hits: string[] = [];
   let rpcBody: Record<string, unknown> | undefined;
+  // deno-lint-ignore require-await -- match fetch and reject on assertion failure
   const fake: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
     const headers = new Headers(init?.headers);
@@ -49,9 +48,7 @@ function fixture(patch: {
         patch.found === false ? [] : [{
           Id: optionId,
           UpdatedAt: patch.updatedAt ?? "2026-12-10T10:30:01.123456+00:00",
-          SourceUrl: patch.shopee
-            ? "https://shp.ee/item"
-            : "https://tk.tokopedia.com/item",
+          SourceUrl: "https://tk.tokopedia.com/item",
           ThumbnailUrl: patch.thumbnail,
           ImageUrl: "old",
         }],
@@ -63,25 +60,7 @@ function fixture(patch: {
       const tiktok = url.href !== render;
       assert.equal(key, tiktok ? "local-edge-key" : "local-render-key");
       assert.equal(auth, tiktok ? "Bearer user-session" : null);
-      const body = await new Request(url, init).json();
-      if (patch.shopee) {
-        assert.equal(url.href, render);
-        assert.equal(body.url, "https://shp.ee/item");
-        if (patch.scraperStatus) {
-          return new Response(null, { status: patch.scraperStatus });
-        }
-        return Response.json({
-          marketplace: "shopee",
-          url: "https://shopee.co.id/product/123/456",
-          product: {
-            name: "Jeans",
-            description: "Denim",
-            image: patch.image ??
-              "https://down-id.img.susercontent.com/file/id-123",
-            price: null,
-          },
-        });
-      }
+      const body = JSON.parse(String(init?.body));
       assert.equal(
         body.url,
         tiktok
@@ -139,7 +118,7 @@ function fixture(patch: {
     assert.equal(key, null);
     assert.match(
       url.hostname,
-      /^(p16\.tiktokcdn\.com|images\.tokopedia-static\.net|down-id\.img\.susercontent\.com|p16-oec-sg\.ibyteimg\.com)$/,
+      /^(p16\.tiktokcdn\.com|p16-oec-sg\.ibyteimg\.com|images\.tokopedia-static\.net)$/,
     );
     return patch.imageResponse?.() ??
       new Response(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), {
@@ -190,13 +169,16 @@ Deno.test("routes TikTok and Tokopedia to the existing upstreams and returns sto
   }
 });
 
-Deno.test("authenticates before scraping and rejects untrusted URLs", async () => {
+Deno.test("authenticates, rejects untrusted URLs and preserves Shopee manual entry without scraping", async () => {
   const { send, hits } = fixture();
   assert.equal(
     (await send({ action: "preview", url: "https://shp.ee/item" }, "invalid"))
       .status,
     401,
   );
+  const shopee = await send({ action: "preview", url: "https://shp.ee/item" });
+  assert.equal(shopee.status, 422);
+  assert.equal((await shopee.json()).code, "manual_entry_required");
   assert.equal(
     (await send({
       action: "preview",
@@ -214,67 +196,21 @@ Deno.test("authenticates before scraping and rejects untrusted URLs", async () =
   assert.ok(hits.every((hit) => hit.endsWith("/auth/v1/user")));
 });
 
-Deno.test("imports Shopee via Render, preserves absent prices and recovers its image", async () => {
-  const { send, hits } = fixture({ shopee: true });
-  const response = await send({
-    action: "preview",
-    url: "https://shp.ee/item",
-  });
-  assert.equal(response.status, 200);
-  const data = await response.json();
-  assert.equal(data.sourceName, "Shopee");
-  assert.equal(data.title, "Jeans");
-  assert.equal(data.canonicalUrl, "https://shopee.co.id/product/123/456");
-  assert.equal(data.price, undefined);
-  assert.match(data.imageUrl, /marketplace-images\/imports\//);
-  assert.equal((await send(refresh)).status, 200);
-  assert.ok(hits.includes("POST " + render));
-  assert.ok(
-    hits.includes(
-      "POST " + project + "/rest/v1/rpc/workspace_set_option_image",
-    ),
-  );
-});
-
-Deno.test("Shopee falls back to manual entry when extraction fails", async () => {
-  for (const scraperStatus of [502, 504, 429]) {
-    const { send, hits } = fixture({ shopee: true, scraperStatus });
+Deno.test("accepts only the observed additional TikTok image host", async () => {
+  for (const host of ["p16-oec-sg.ibyteimg.com", "other.ibyteimg.com"]) {
+    const { send, hits } = fixture({ image: `https://${host}/photo.png` });
     const response = await send({
       action: "preview",
-      url: "https://shp.ee/item",
+      url: "https://vt.tokopedia.com/t/example",
     });
-    assert.equal(response.status, 422);
-    assert.equal((await response.json()).code, "manual_entry_required");
-    assert.equal(hits.length, 2);
+    const data = await response.json();
+    if (host === "p16-oec-sg.ibyteimg.com") {
+      assert.match(data.imageUrl, /marketplace-images\/imports\//);
+    } else {
+      assert.equal(data.imageUrl, undefined);
+      assert.equal(hits.length, 2);
+    }
   }
-});
-
-Deno.test("limits new image sources to the observed marketplace hosts", async () => {
-  for (
-    const image of [
-      "https://down-id.img.susercontent.com.evil.test/file/abc",
-      "https://down-id.img.susercontent.com/other/abc",
-      "https://p16-oec-sg.ibyteimg.com/image.png",
-    ]
-  ) {
-    const { send, hits } = fixture({ shopee: true, image });
-    const data =
-      await (await send({ action: "preview", url: "https://shp.ee/item" }))
-        .json();
-    assert.equal(data.imageUrl, undefined);
-    assert.equal(hits.length, 2);
-  }
-  const { send } = fixture({
-    image: "https://p16-oec-sg.ibyteimg.com/image.png",
-  });
-  const response = await send({
-    action: "preview",
-    url: "https://vt.tokopedia.com/t/example",
-  });
-  assert.match(
-    (await response.json()).imageUrl,
-    /marketplace-images\/imports\//,
-  );
 });
 
 Deno.test("image download is bounded to trusted raster sources and preview tolerates storage failure", async () => {

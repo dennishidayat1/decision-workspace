@@ -164,12 +164,43 @@ describe('Supabase DecisionApi adapter', () => {
     expect(api.getMarketplaceImageUrl(stored)).toBe(stored);
   });
 
-  it('recognizes the supported Shopee sources and observed image hosts for recovery', () => {
-    expect(api.supportsMarketplaceSource('https://shp.ee/item')).toBe(true);
-    expect(api.supportsMarketplaceSource('https://s.shopee.co.id/item')).toBe(true);
-    expect(api.supportsMarketplaceSource('https://shopee.co.id/product/123/456')).toBe(true);
+  it('keeps Shopee manual without waking Render or scheduling recovery', () => {
+    for (const url of ['https://shp.ee/item', 'https://s.shopee.co.id/item', 'https://shopee.co.id/product/123/456']) {
+      expect(api.supportsMarketplaceSource(url)).toBe(false);
+      const error = vi.fn();
+      api.previewMarketplaceLink({ url }).subscribe({ error });
+      expect(error).toHaveBeenCalledWith(expect.objectContaining({ error: { code: 'manual_entry_required' } }));
+    }
     expect(api.supportsMarketplaceSource('https://shopee.co.id.evil.test/item')).toBe(false);
-    expect(api.isRecoverableMarketplaceImage('https://down-id.img.susercontent.com/file/abc')).toBe(true);
+    http.expectNone(() => true);
+  });
+
+  it('keeps normal reads and saves independent of a slow or failed preview', () => {
+    const connection = TestBed.inject(WorkspaceConnection);
+    const preview = `${environment.supabaseUrl}/functions/v1/workspace-marketplace`;
+    api.previewMarketplaceLink({ url: 'https://tk.tokopedia.com/item' }).subscribe({ error: vi.fn() });
+    const pending = http.expectOne(preview);
+    expect(pending.request.cache).toBe('no-store');
+    expect(pending.request.headers.get('Authorization')).toBe('Bearer account-a');
+    expect(connection.pendingWrites()).toBe(0);
+    const read = vi.fn();
+    api.getAllDecisions().subscribe(read);
+    http.expectOne(req => req.url === `${rest}/Decisions`).flush([], { headers: { 'Content-Range': '*/0' } });
+    expect(read).toHaveBeenCalledWith([]);
+    api.createDecision({ title: 'Independent', question: 'Why?' }).subscribe();
+    expect(connection.pendingWrites()).toBe(1);
+    http.expectOne(`${rest}/rpc/workspace_create_decision`).flush({ Id: 'new' });
+    pending.flush({}, { status: 502, statusText: 'Bad gateway' });
+    expect(connection.pendingWrites()).toBe(0);
+    expect(connection.readUnavailable()).toBe(false);
+    expect(connection.writeNotice()).toBeNull();
+    api.previewMarketplaceLink({ url: 'https://vt.tokopedia.com/t/link' }).subscribe();
+    const previous = http.expectOne(preview);
+    connection.resetAccount();
+    expect(previous.cancelled).toBe(true);
+  });
+
+  it('limits TikTok recovery to known hosts', () => {
     expect(api.isRecoverableMarketplaceImage('https://p16-oec-sg.ibyteimg.com/image')).toBe(true);
     expect(api.isRecoverableMarketplaceImage('https://other.ibyteimg.com/image')).toBe(false);
   });

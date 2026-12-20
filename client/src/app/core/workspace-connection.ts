@@ -1,5 +1,5 @@
 import { DOCUMENT } from '@angular/common';
-import { HttpErrorResponse, HttpInterceptorFn, HttpResponse } from '@angular/common/http';
+import { HttpContextToken, HttpErrorResponse, HttpInterceptorFn, HttpResponse } from '@angular/common/http';
 import { Injectable, inject, signal } from '@angular/core';
 import { finalize, Subject, takeUntil, tap, throwError } from 'rxjs';
 import { isWorkspaceApiUrl } from './auth/auth.interceptor';
@@ -19,11 +19,20 @@ export class WorkspaceConnection {
   }
 }
 
+export const marketplacePreview = new HttpContextToken(() => false);
+
 export const workspaceConnectionInterceptor: HttpInterceptorFn = (request, next) => {
   if (!isWorkspaceApiUrl(request.url)) return next(request);
 
   const connection = inject(WorkspaceConnection);
   const browser = inject(DOCUMENT).defaultView;
+  // A preview has its own error state and does not mutate the workspace.
+  if (request.context.get(marketplacePreview)) {
+    if (browser?.navigator.onLine === false) {
+      return throwError(() => new HttpErrorResponse({ status: 0, statusText: 'Offline', url: request.url }));
+    }
+    return next(request.clone({ cache: 'no-store' })).pipe(takeUntil(connection.accountChanges));
+  }
   const writes = !['GET', 'HEAD', 'OPTIONS'].includes(request.method);
   if (writes && browser?.navigator.onLine === false) {
     connection.writeNotice.set('Your last change was not sent. Reconnect and submit it again.');
